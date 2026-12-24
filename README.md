@@ -1,22 +1,17 @@
-# VODKA
-
-**[🌐 vodka.build](https://vodka.build/)** · **[💬 Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)** · **[☕ Support on Ko-fi](https://ko-fi.com/skuza)**
+# VODKA 0.9.2 Archive
 
 > [!CAUTION]
-> **Official downloads only — the ONLY official VODKA website is [vodka.build](https://vodka.build/).** Any other site claiming to be VODKA is fake. Impersonators have distributed malware alongside the launcher.
+> **There is no official VODKA website anymore.** Any site claiming to be the official VODKA website is not affiliated with the project. Impersonators have distributed malware alongside the launcher.
 >
-> Download VODKA only from **[vodka.build](https://vodka.build/)**, **[GitHub Releases](https://github.com/skuza-oss/vodka/releases)**, or the official mirror **[git.gtahub.st/skuza/vodka](https://git.gtahub.st/skuza/vodka)**. Always verify your download against `SHA256SUMS.txt` from the same release before running it.
+> This repository is an unofficial archive. Always verify any files before running them.
 
 VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`, an Xbox Series compatibility layer. It runs the title from a copy you supply and focuses on pushing rendered frame rates, VRAM stability, and effortless PC setup.
 
 **This repository and its release ZIP contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries.** Supply your own copy of the Xbox Series title. The project is independent of the game's developer and publisher. The layer uses replacement HLSL written by hand or adapted from the layer's own shader translation output. See `shaders/replace/README.md` in the source tree.
 
-## Community & support
+## This repo
 
-- Official website: [vodka.build](https://vodka.build/)
-- Chat, help and news: [VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)
-- Support development: [Ko-fi](https://ko-fi.com/skuza)
-- Mirror (code and releases, used by the launcher when GitHub is down): [git.gtahub.st/skuza/vodka](https://git.gtahub.st/skuza/vodka)
+This fork was created to contribute Nintendo Switch Pro and paired Joy-Con controller button prompts as a pull request to the original VODKA repository. It is up to date with the last 0.9.2 release and carries that controller prompt fix on the `feat/nintendo-prompts` branch. With the original repository no longer available, it remains here as an archive for anyone who wants to use or fork it.
 
 ## Requirements
 
