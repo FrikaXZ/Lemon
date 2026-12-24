@@ -130,10 +130,56 @@ fn fg_headroom(generated: u32) -> u64 {
     }
 }
 
+/// Default combined safety headroom for 8 GB GPUs (DXGI budget ~6–8.5 GiB):
+/// reserves 1,280 MiB for Windows DWM, Streamline FG buffers, and driver overhead.
+const DEFAULT_8GB_HEADROOM: u64 = 1280 << 20;
+const EIGHT_GB_RANGE_MIN: u64 = 6 << 30;
+const EIGHT_GB_RANGE_MAX: u64 = 8704 << 20;
+/// Default proactive early mip-clamping lead below `target` (gentle band 0/1 clamp).
+const DEFAULT_EARLY_CLAMP: u64 = 256 << 20;
+
+fn configured_headroom_override() -> Option<u64> {
+    static OVERRIDE: OnceLock<Option<u64>> = OnceLock::new();
+    *OVERRIDE.get_or_init(|| {
+        let raw = std::env::var("LARP_VRAM_HEADROOM_MB").ok()?;
+        let mib = raw.trim().parse::<u64>().ok()?;
+        tracing::info!(headroom_mb = mib, "card memory: LARP_VRAM_HEADROOM_MB override active");
+        Some(mib.saturating_mul(1 << 20))
+    })
+}
+
+fn configured_early_clamp() -> u64 {
+    static EARLY: OnceLock<u64> = OnceLock::new();
+    *EARLY.get_or_init(|| {
+        let bytes = std::env::var("LARP_VRAM_EARLY_CLAMP_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(DEFAULT_EARLY_CLAMP, |mib| mib.saturating_mul(1 << 20));
+        if bytes != DEFAULT_EARLY_CLAMP {
+            tracing::info!(early_clamp_mb = bytes >> 20, "card memory: LARP_VRAM_EARLY_CLAMP_MB override active");
+        }
+        bytes
+    })
+}
+
 /// Keep the larger of a thirty-second of the budget and [`MARGIN_LEAST`]
 /// (LarpCity PR #5691), plus any frame generation headroom.
 fn target_for(budget: u64, headroom: u64) -> u64 {
     budget.saturating_sub((budget / 32).max(MARGIN_LEAST)).saturating_sub(headroom)
+}
+
+/// Target honoring `LARP_VRAM_HEADROOM_MB` when set, otherwise guaranteeing at
+/// least [`DEFAULT_8GB_HEADROOM`] total headroom on 8 GB GPUs (DXGI budget 6–8.5 GiB).
+fn effective_target_for(budget: u64, fg_room: u64, override_bytes: Option<u64>) -> u64 {
+    if let Some(bytes) = override_bytes {
+        return budget.saturating_sub(bytes);
+    }
+    let formula = target_for(budget, fg_room);
+    if (EIGHT_GB_RANGE_MIN..=EIGHT_GB_RANGE_MAX).contains(&budget) {
+        formula.min(budget.saturating_sub(DEFAULT_8GB_HEADROOM))
+    } else {
+        formula
+    }
 }
 
 #[cfg(test)]
@@ -157,9 +203,10 @@ impl Figures {
     }
 
     /// The usual margin plus burst room at the configured rate, even when
-    /// a menu temporarily stops generation. XeSS reports its SDK-clamped count.
+    /// a menu temporarily stops generation. On 8 GB GPUs defaults to at least
+    /// [`DEFAULT_8GB_HEADROOM`] total headroom (`LARP_VRAM_HEADROOM_MB` overrides).
     pub(crate) fn target(&self) -> u64 {
-        target_for(self.budget, configured_fg_headroom())
+        effective_target_for(self.budget, configured_fg_headroom(), configured_headroom_override())
     }
 
     /// Respect a lower launch budget. A zero DXGI budget gives no usable limit.
@@ -201,6 +248,7 @@ struct Look {
     placed: u64,
     // Far thinning and demotion include FG burst room. Only time inside
     // the ordinary budget margin counts toward sustained pressure.
+    early_since: Option<u64>,
     over_since: Option<u64>,
     margin_since: Option<u64>,
 }
@@ -216,7 +264,8 @@ pub(crate) fn sample_id() -> u64 {
 }
 
 static LOOK: Mutex<Look> = Mutex::new(Look {
-    frame: 0, at: None, figures: None, heaps: 0, slabs: 0, placed: 0, over_since: None, margin_since: None,
+    frame: 0, at: None, figures: None, heaps: 0, slabs: 0, placed: 0,
+    early_since: None, over_since: None, margin_since: None,
 });
 
 /// The figures of this frame and the streamed textures' heaps' bytes at the
@@ -406,6 +455,7 @@ pub(crate) struct Sample {
 enum CardPressure {
     Unknown,
     Clear,
+    Early,
     FgReserve,
     Margin,
     Sustained,
@@ -416,6 +466,7 @@ impl CardPressure {
     fn floor(self) -> u32 {
         match self {
             Self::Unknown | Self::Clear => 0,
+            Self::Early => EARLY_CLAMP,
             Self::FgReserve | Self::Margin => CARD_OVER,
             Self::Sustained => EMERGENCY,
             Self::OverBudget => MOST_PRESSURE,
@@ -424,6 +475,8 @@ impl CardPressure {
 }
 
 pub(crate) const MOST_PRESSURE: u32 = 4;
+/// Gentle far-band mip clamp before crossing the budget target ceiling.
+const EARLY_CLAMP: u32 = 1;
 /// Keep the nearest band whole for short excursions into the margin.
 const CARD_OVER: u32 = 2;
 const EMERGENCY: u32 = 3;
@@ -826,9 +879,16 @@ pub(crate) fn may_place(bytes: u64) -> bool {
 
 impl Look {
     fn record(&mut self, frame: u64, figures: Option<Figures>) {
-        self.record_with_headroom(frame, figures, configured_fg_headroom());
+        self.record_with_thresholds(
+            frame,
+            figures,
+            configured_fg_headroom(),
+            configured_early_clamp(),
+            configured_headroom_override(),
+        );
     }
 
+    #[cfg(test)]
     fn record_with_headroom(&mut self, frame: u64, figures: Option<Figures>, headroom: u64) {
         let consecutive = frame == self.frame || frame == self.frame.saturating_add(1);
         let streak = |since: Option<u64>, active: bool| {
@@ -836,6 +896,31 @@ impl Look {
         };
         let card = pressure_figures(figures);
         let above_target = |room| card.is_some_and(|f| f.used > target_for(f.budget, room));
+        self.early_since = None;
+        self.over_since = streak(self.over_since, above_target(headroom));
+        self.margin_since = streak(self.margin_since, above_target(0));
+        self.frame = frame;
+        self.figures = figures;
+    }
+
+    fn record_with_thresholds(
+        &mut self,
+        frame: u64,
+        figures: Option<Figures>,
+        headroom: u64,
+        early_clamp: u64,
+        override_bytes: Option<u64>,
+    ) {
+        let consecutive = frame == self.frame || frame == self.frame.saturating_add(1);
+        let streak = |since: Option<u64>, active: bool| {
+            active.then_some(if consecutive { since.unwrap_or(frame) } else { frame })
+        };
+        let card = pressure_figures(figures);
+        let target = |room| effective_target_for(card.map_or(0, |f| f.budget), room, override_bytes);
+        let above_target = |room| card.is_some_and(|f| f.used > target(room));
+        let above_early = early_clamp != 0
+            && card.is_some_and(|f| f.used > target(headroom).saturating_sub(early_clamp));
+        self.early_since = streak(self.early_since, above_early);
         self.over_since = streak(self.over_since, above_target(headroom));
         self.margin_since = streak(self.margin_since, above_target(0));
         self.frame = frame;
@@ -853,6 +938,7 @@ impl Look {
             Some(first) if self.frame.saturating_sub(first) >= SUSTAINED_FRAMES - 1 => CardPressure::Sustained,
             Some(_) => CardPressure::Margin,
             None if self.over_since.is_some() => CardPressure::FgReserve,
+            None if self.early_since.is_some() => CardPressure::Early,
             None => CardPressure::Clear,
         }
     }
@@ -1293,8 +1379,8 @@ mod tests {
                 assert_eq!(copy_placement_cap(budget, upscaler, 0, Some(0)), legacy);
                 assert_eq!(copy_placement_cap(budget, upscaler, 0, Some(u64::MAX)), budget / 2);
                 assert_eq!(copy_placement_cap(budget, upscaler, 0, Some(1 << 20)), base - (1 << 20));
-                assert_eq!(compaction_threshold_for(f, upscaler), legacy);
-                assert_eq!(f.target(), budget - budget / 32);
+                assert_eq!(compaction_threshold_for(f, upscaler), legacy.min(f.target().saturating_sub(256 << 20)));
+                assert_eq!(f.target(), effective_target_for(budget, 0, None));
             }
         }
         assert_eq!(copy_placement_cap(GIB, true, 0, None), GIB / 2);
@@ -1365,9 +1451,9 @@ mod tests {
 
     #[test]
     fn the_target_is_unchanged_by_the_upscaler_room() {
-        // (LarpCity PR #5691: the margin is a thirty-second now.)
+        // 8 GB GPUs reserve DEFAULT_8GB_HEADROOM (1280 MiB) regardless of upscaler room.
         let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 0 };
-        assert_eq!(f.target(), EIGHT_GB_BUDGET - EIGHT_GB_BUDGET / 32);
+        assert_eq!(f.target(), EIGHT_GB_BUDGET - DEFAULT_8GB_HEADROOM);
     }
 
     #[test]
@@ -1375,9 +1461,9 @@ mod tests {
         let card = |budget| Figures { budget, system: budget, used: 0 };
         let f = card(EIGHT_GB_BUDGET);
         let plain = compaction_threshold_for(f, false);
-        assert_eq!(plain, placement_cap(f.budget, false));
-        assert!(plain < f.target() - (256 << 20));
-        assert_eq!(compaction_threshold_for(f, true), plain - UPSCALER_ROOM);
+        assert_eq!(plain, placement_cap(f.budget, false).min(f.target().saturating_sub(256 << 20)));
+        assert!(plain < f.target());
+        assert_eq!(compaction_threshold_for(f, true), placement_cap(f.budget, true));
         for budget in [SHARE_UNDER, 16 * GIB] {
             assert_eq!(compaction_threshold_for(card(budget), true), placement_cap(budget, false));
         }
@@ -1518,7 +1604,7 @@ mod tests {
             card: first_pressure(Figures { used, ..card }),
             ..CALM
         };
-        for used in [card.target(), card.target() - 1] {
+        for used in [card.target() - DEFAULT_EARLY_CLAMP, card.target() - DEFAULT_EARLY_CLAMP - 1] {
             let mut p = Pressure::default();
             assert_eq!(run(&mut p, sample(card.budget + 1), RAISE_FRAMES * MOST_PRESSURE), [1, 2, 3, 4]);
             assert_eq!(adaptive_drop(p.level, 3), 2);
@@ -1666,7 +1752,7 @@ mod tests {
             }
         }
         assert_eq!(p.level, 3);
-        look.record(look.frame + 1, Some(Figures { used: f.target(), ..f }));
+        look.record(look.frame + 1, Some(Figures { used: f.target() - DEFAULT_EARLY_CLAMP, ..f }));
         assert_eq!(look.pressure(), CardPressure::Clear);
         look.record(look.frame + 1, Some(f));
         assert_eq!(look.pressure(), CardPressure::Margin);
@@ -1683,7 +1769,7 @@ mod tests {
         f.used = f.target() + 1;
         assert_eq!(run(&mut p, CALM, LOWER_FRAMES), [2]);
         for bounce in 1..=2 {
-            look.record(look.frame + 1, Some(Figures { used: f.target(), ..f }));
+            look.record(look.frame + 1, Some(Figures { used: f.target() - DEFAULT_EARLY_CLAMP, ..f }));
             assert_eq!(look.pressure(), CardPressure::Clear);
             for frame in 1..=reraise {
                 look.record(look.frame + 1, Some(f));
@@ -1742,7 +1828,8 @@ mod tests {
             let f = Figures { budget, system: budget, used: 0 };
             for (used, floor) in [
                 (0, 0),
-                (f.target(), 0),
+                (f.target() - DEFAULT_EARLY_CLAMP, 0),
+                (f.target(), 1),
                 (f.target() + 1, 2),
                 (budget, 2),
                 (budget + 1, 4),
@@ -1879,5 +1966,66 @@ mod tests {
         assert_eq!(p.bounces, 1);
         assert!(run(&mut p, PRESSED, 10_000).is_empty());
         assert_eq!(p.bounces, 1);
+    }
+
+    #[test]
+    fn eight_gb_default_safety_headroom_and_override() {
+        // An 8 GB RTX 5060 typically reports ~7.1–7.3 GiB DXGI budget.
+        let rtx5060_budget = 7200 << 20;
+        let target_no_fg = effective_target_for(rtx5060_budget, fg_headroom(0), None);
+        let target_2x_fg = effective_target_for(rtx5060_budget, fg_headroom(1), None);
+        assert_eq!(rtx5060_budget - target_no_fg, DEFAULT_8GB_HEADROOM);
+        assert_eq!(rtx5060_budget - target_2x_fg, DEFAULT_8GB_HEADROOM);
+        // Explicit LARP_VRAM_HEADROOM_MB override replaces the default directly.
+        let overridden = effective_target_for(rtx5060_budget, fg_headroom(1), Some(1536 << 20));
+        assert_eq!(rtx5060_budget - overridden, 1536 << 20);
+        // Cards above 8.5 GiB keep the original formula unchanged.
+        let large_budget = 12 << 30;
+        assert_eq!(
+            effective_target_for(large_budget, fg_headroom(1), None),
+            target_for(large_budget, fg_headroom(1))
+        );
+    }
+
+    #[test]
+    fn early_mip_clamp_triggers_level_1_before_target() {
+        let budget = 7200 << 20;
+        let target = effective_target_for(budget, fg_headroom(0), None);
+        let early_margin = DEFAULT_EARLY_CLAMP;
+        let mut look = Look::default();
+        let mut p = Pressure::default();
+        let card = |used| Figures { budget, system: budget, used };
+
+        // Below target - early_margin stays Clear.
+        for frame in 1..=RAISE_FRAMES {
+            look.record_with_thresholds(u64::from(frame), Some(card(target - early_margin)), 0, early_margin, None);
+            assert_eq!(look.pressure(), CardPressure::Clear);
+            assert!(p.step(Sample { card: look.pressure(), ..CALM }).is_none());
+        }
+        // Crossing target - early_margin clamps far bands gently to level 1 ([1, 1, 0, 0]).
+        let mut raised = Vec::new();
+        for frame in (RAISE_FRAMES + 1)..=(RAISE_FRAMES * 3) {
+            look.record_with_thresholds(u64::from(frame), Some(card(target - early_margin + 1)), 0, early_margin, None);
+            assert_eq!(look.pressure(), CardPressure::Early);
+            if let Some(level) = p.step(Sample { card: look.pressure(), ..CALM }) {
+                raised.push(level);
+            }
+        }
+        assert_eq!(raised, [1]);
+        assert_eq!(adaptive_drop(p.level, 0), 1);
+        assert_eq!(adaptive_drop(p.level, 1), 1);
+        assert_eq!(adaptive_drop(p.level, 2), 0);
+        assert_eq!(adaptive_drop(p.level, 3), 0);
+
+        // Dropping back below target - early_margin recovers to level 0 after LOWER_FRAMES.
+        let mut lowered = Vec::new();
+        let start = look.frame + 1;
+        for frame in start..(start + u64::from(LOWER_FRAMES)) {
+            look.record_with_thresholds(frame, Some(card(target - early_margin)), 0, early_margin, None);
+            if let Some(level) = p.step(Sample { card: look.pressure(), ..CALM }) {
+                lowered.push(level);
+            }
+        }
+        assert_eq!(lowered, [0]);
     }
 }
