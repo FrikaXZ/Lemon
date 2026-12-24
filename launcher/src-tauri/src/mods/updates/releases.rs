@@ -6,7 +6,7 @@ use std::{io::Read, time::Duration};
 
 const MAX_METADATA_BYTES: u64 = 2 * 1024 * 1024;
 const INVALID: &str =
-    "Use owner/repo or an HTTPS repository URL on github.com, git.vodka.build or codeberg.org.";
+    "Use owner/repo or an HTTPS repository URL on github.com or codeberg.org.";
 const MALFORMED: &str = "Invalid release metadata.";
 const UNREACHABLE: &str = "Cannot reach the repository host.";
 const TIMEOUT: &str = "Connection timed out.";
@@ -61,14 +61,13 @@ fn repository(input: &str) -> Result<Repository> {
                     "application/vnd.github+json",
                 )
             }
-            "git.vodka.build" | "codeberg.org" => {
+            "codeberg.org" => {
                 ensure!(owner.bytes().any(|c| c.is_ascii_alphanumeric()), INVALID);
-                let api = if host == "git.vodka.build" {
-                    "https://git.vodka.build/api/v1/repos"
-                } else {
-                    "https://codeberg.org/api/v1/repos"
-                };
-                (format!("https://{host}/{repo}"), api, "application/json")
+                (
+                    format!("https://{host}/{repo}"),
+                    "https://codeberg.org/api/v1/repos",
+                    "application/json",
+                )
             }
             _ => anyhow::bail!(INVALID),
         };

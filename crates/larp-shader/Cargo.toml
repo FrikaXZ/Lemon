@@ -30,6 +30,8 @@ blake3.workspace = true
 host = ["dep:windows"]
 # Debugging switches (emitted-module dumps and the like).
 diagnostics = []
+# AMD RDNA-specific compiler/branch workarounds (off by default for NVIDIA-only builds).
+amd-workarounds = []
 
 [lints]
 workspace = true

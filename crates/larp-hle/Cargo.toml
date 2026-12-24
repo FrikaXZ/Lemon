@@ -66,6 +66,10 @@ iced-x86.workspace = true
 diagnostics = ["larp-gpu/diagnostics", "larp-loader/diagnostics", "windows-sys/Win32_System_Performance"]
 # NVIDIA's Aftermath (`larp-gpu` `aftermath.rs`).
 aftermath = ["larp-gpu/aftermath"]
+# AMD RDNA-specific runtime driver workarounds (off by default for NVIDIA-only builds).
+amd-workarounds = ["larp-gpu/amd-workarounds"]
+# Intel XeSS super resolution and frame generation (off by default for NVIDIA-only builds).
+xess = ["larp-gpu/xess"]
 
 [lints]
 workspace = true

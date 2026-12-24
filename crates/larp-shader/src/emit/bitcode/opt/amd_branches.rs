@@ -14,6 +14,7 @@ pub(super) enum AmdBranches {
 }
 
 impl AmdBranches {
+    #[cfg(feature = "amd-workarounds")]
     pub(super) fn for_shader(amd: bool, hash: u64) -> Self {
         match (amd, hash) {
             (true, 0xdd24ff46af3ae6ee) => Self::Skinning,
@@ -24,6 +25,11 @@ impl AmdBranches {
             (true, _) => Self::Plain,
             (false, _) => Self::Off,
         }
+    }
+
+    #[cfg(not(feature = "amd-workarounds"))]
+    pub(super) fn for_shader(_amd: bool, _hash: u64) -> Self {
+        Self::Off
     }
 }
 

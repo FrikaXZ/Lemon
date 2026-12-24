@@ -726,44 +726,28 @@ async fn import_runtime(
 
 #[tauri::command]
 async fn check_update() -> Reply<updater::UpdateInfo> {
-    platform::authorize_update()?;
-    async_runtime::spawn_blocking(|| reply(updater::check()))
-        .await
-        .map_err(|error| error.to_string())?
+    reply(updater::check())
 }
 
 #[tauri::command]
 async fn previous_releases() -> Reply<Vec<updater::UpdateInfo>> {
-    platform::authorize_update()?;
-    async_runtime::spawn_blocking(|| reply(updater::previous_releases()))
-        .await
-        .map_err(|error| error.to_string())?
+    Ok(Vec::new())
 }
 
 #[tauri::command]
 async fn install_update(
-    app: AppHandle,
-    state: State<'_, Launcher>,
-    larp_exe: PathBuf,
-    version: Option<String>,
+    _app: AppHandle,
+    _state: State<'_, Launcher>,
+    _larp_exe: PathBuf,
+    _version: Option<String>,
 ) -> Reply<updater::UpdateInfo> {
-    platform::authorize_update()?;
-    let state = state.inner().clone();
-    async_runtime::spawn_blocking(move || {
-        reply(freeze_for_update(&state, || {
-            updater::install_and_restart(&app, &state.base, &larp_exe, version.as_deref())
-        }))
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    Err("Remote update installation is disabled in this build.".to_owned())
 }
 
 /// Community links the launcher may open. Only these fixed URLs are accepted.
 const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("sdk-license", "https://learn.microsoft.com/legal/windows-sdk/license"),
-    ("releases", "https://git.gtahub.st/skuza/vodka/releases"),
     ("report-issue", diagnostics::ISSUE_URL),
-    ("website", "https://vodka.build/"),
     ("fluxer", "https://fluxer.gg/KWtkSeP9"),
     ("kofi", "https://ko-fi.com/skuza"),
     ("larpcity-releases", "https://github.com/larpcity/larp/releases"),

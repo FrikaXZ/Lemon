@@ -45,6 +45,8 @@ node_modules/
 /AGENTS.local.md
 /CLAUDE.local.md
 /.agents/local/
+/title-hooks.local.ini
+*.local.ini
 /evals/runs/
 /pipelines/
 /shaders-cache/

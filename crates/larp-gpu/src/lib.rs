@@ -63,7 +63,15 @@ pub mod rrraw;
 pub(crate) mod mip_bias;
 pub mod ffx;
 pub mod fsr;
+#[cfg(feature = "xess")]
 pub mod xess;
+#[cfg(not(feature = "xess"))]
+#[path = "xess_stub.rs"]
+pub mod xess;
+#[cfg(feature = "xess")]
+pub mod xefg;
+#[cfg(not(feature = "xess"))]
+#[path = "xefg_stub.rs"]
 pub mod xefg;
 mod fsrfg;
 mod cache_gc;

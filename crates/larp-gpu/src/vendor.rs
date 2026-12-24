@@ -220,7 +220,8 @@ impl HostPolicy {
     ) -> Self {
         let family = GpuFamily::detect(vendor, device_id, name);
         let amd = vendor == Vendor::Amd;
-        let rdna2 = family == GpuFamily::Rdna2;
+        let amd_wa = cfg!(feature = "amd-workarounds") && amd;
+        let rdna2_wa = cfg!(feature = "amd-workarounds") && family == GpuFamily::Rdna2;
         let native_nvidia = vendor == Vendor::Nvidia && !wine;
         let nvidia_wine = vendor == Vendor::Nvidia && wine;
         let driver_version = if !wine && family == GpuFamily::NvidiaBlackwell {
@@ -231,7 +232,7 @@ impl HostPolicy {
         // VGLALALA #1161, vodka-rdna #27 and v1.3.0 (#41, #47). The breakable-glass
         // prepass can hang or crash amdxc64 on RDNA 2 and 4. Resolve the override
         // once for both offline preparation and live creation, even with cached blobs.
-        let (glass, glass_setting) = if amd {
+        let (glass, glass_setting) = if amd_wa {
             glass_override(read("LARP_AMD_GLASS_PREPASS"))
         } else {
             (None, "n/a")
@@ -241,10 +242,10 @@ impl HostPolicy {
         let tiled_alias_allowed = match setting("LARP_ALIAS_TILED").as_deref().map(str::trim) {
             Some("0") => false,
             Some("1") => !wine,
-            _ => !amd && !wine,
+            _ => !amd_wa && !wine,
         };
         Self {
-            translator: TranslatorPolicy::resolve(wine, amd && !wine, family, &read),
+            translator: TranslatorPolicy::resolve(wine, amd_wa && !wine, family, &read),
             translation_supported: match vendor {
                 Vendor::Nvidia => name.split_ascii_whitespace().any(|s| s.eq_ignore_ascii_case("RTX")),
                 Vendor::Amd => matches!(family, GpuFamily::Rdna2 | GpuFamily::Rdna3 | GpuFamily::Rdna4),
@@ -255,7 +256,7 @@ impl HostPolicy {
             family,
             driver_version,
             shadow_od: affected_shadow_driver(driver_version),
-            journal_startup_psos: amd && wine,
+            journal_startup_psos: amd_wa && wine,
             sampler_priming: if native_nvidia {
                 SamplerPriming::NativeRoots
             } else if nvidia_wine && setting("LARP_WINE_STATIC_SAMPLER_ORDER").as_deref().map(str::trim) == Some("1") {
@@ -269,15 +270,15 @@ impl HostPolicy {
                 0
             },
             adaptive_driver_cache: native_nvidia,
-            skip_amd_glass_prepass: amd && !glass.unwrap_or(family == GpuFamily::Rdna3),
+            skip_amd_glass_prepass: amd_wa && !glass.unwrap_or(family == GpuFamily::Rdna3),
             glass_setting,
             compiler_guard: cfg!(all(windows, target_env = "msvc", target_arch = "x86_64"))
-                && compiler_guard(amd, wine, setting("LARP_COMPILER_GUARD").as_deref()),
-            pipeline_worker_cap: amd.then_some(8),
-            probe_large_heap: probe_large_heap(wine, amd, setting("LARP_UNCAPPED_VIEWS").as_deref()),
-            radeon_descriptor_holds: amd,
-            cbv_stride_word: amd,
-            tiles_after_copies: new_tiles_after_copies(amd, setting("LARP_TILES_AFTER_COPIES").as_deref()),
+                && compiler_guard(amd_wa, wine, setting("LARP_COMPILER_GUARD").as_deref()),
+            pipeline_worker_cap: amd_wa.then_some(8),
+            probe_large_heap: probe_large_heap(wine, amd_wa, setting("LARP_UNCAPPED_VIEWS").as_deref()),
+            radeon_descriptor_holds: amd_wa,
+            cbv_stride_word: amd_wa,
+            tiles_after_copies: new_tiles_after_copies(amd_wa, setting("LARP_TILES_AFTER_COPIES").as_deref()),
             copy_queue_parallel: copy_queue_parallel(native_nvidia, setting("LARP_COPY_QUEUE_PARALLEL").as_deref()),
             tiled_alias_allowed,
             whole_buffers: setting("LARP_WINE_NO_SPARSE").map_or(nvidia_wine, |v| v.trim() != "0"),
@@ -287,12 +288,12 @@ impl HostPolicy {
                 Some(_) => true,
                 None => !nvidia_wine,
             },
-            drop_unbuilt_rt: drop_unbuilt_for(amd, setting("LARP_DROP_UNBUILT_RT").as_deref()),
-            keep_blas_compaction: amd,
+            drop_unbuilt_rt: drop_unbuilt_for(amd_wa, setting("LARP_DROP_UNBUILT_RT").as_deref()),
+            keep_blas_compaction: amd_wa,
             full_tlas_builds: match setting("LARP_RT_FULL_TLAS").as_deref().map(str::trim) {
                 Some("0") => false,
                 Some("1") => true,
-                _ => amd,
+                _ => amd_wa,
             },
             // Prebuilt copies have caused device loss on RX 9000 and RTX 50
             // cards (#4149, #4322). Keep explicit opt-ins for diagnostics.
@@ -306,19 +307,19 @@ impl HostPolicy {
             order_rt_position_copies: match setting("LARP_RT_ORDER_POSITION_COPIES").as_deref().map(str::trim) {
                 Some("0") => false,
                 Some("1") => true,
-                _ => nvidia_wine || rdna2,
+                _ => nvidia_wine || rdna2_wa,
             },
             // Limit long runs of independent builds on RDNA 2 (#4910).
             rt_max_concurrent_builds: setting("LARP_RT_MAX_BATCH")
                 .and_then(|v| v.trim().parse().ok())
-                .unwrap_or(if rdna2 { 4 } else { 0 }),
+                .unwrap_or(if rdna2_wa { 4 } else { 0 }),
             stage_post_build_in_vram: match setting("LARP_RT_STAGE_POST_BUILD").as_deref().map(str::trim) {
                 Some("0") => false,
                 Some("1") => true,
-                _ => rdna2,
+                _ => rdna2_wa,
             },
             rr_preset_f_driver_check: native_nvidia,
-            bvh_fences: amd,
+            bvh_fences: amd_wa,
         }
     }
 

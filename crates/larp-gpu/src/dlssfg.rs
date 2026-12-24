@@ -293,6 +293,7 @@ pub fn ask_generator(which: Option<u32>) {
 
 /// Multiplier (`2..=4`) requested via `settings.ini` when `frame_generator = xess`
 /// (`3`) and `frame_generation` is non-zero (`1..=3` generated frames), else `0`.
+#[cfg(feature = "xess")]
 pub(crate) fn asked_xess_multiplier() -> u32 {
     if ASKED_GENERATOR.load(Relaxed) != 3 {
         return 0;
@@ -1049,6 +1050,7 @@ fn submit_pending<T>(pending: &mut Vec<(usize, Option<T>)>, lists: &[This], mut 
 }
 
 /// What XeSS frame generation ([`crate::xefg`]) takes of the frame the title presents next.
+#[cfg(feature = "xess")]
 pub(crate) struct XefgInputs {
     pub(crate) depth: ID3D12Resource,
     pub(crate) vectors: ID3D12Resource,
@@ -1125,6 +1127,7 @@ pub(crate) fn release_nr_inputs() {
 }
 
 /// The inputs of the last frame submitted, taken. Our copies rest in [`INPUT_REST`] between lists.
+#[cfg(feature = "xess")]
 pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
     let i = take_submitted()?;
     let camera = i
@@ -1171,6 +1174,7 @@ pub(crate) fn take_streamline_warped() -> Option<ID3D12Resource> {
 }
 
 /// The state our input copies rest in between lists.
+#[cfg(feature = "xess")]
 pub(crate) const XEFG_INPUT_STATE: D3D12_RESOURCE_STATES = INPUT_REST;
 
 type M4 = [[f64; 4]; 4];

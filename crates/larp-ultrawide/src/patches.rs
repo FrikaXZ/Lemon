@@ -100,12 +100,10 @@ const SETVP_CALLER: usize = 0x13CBB37;
 const GENERIC_INIT_RET: usize = 0x40421B0; // at [rsp+0xb0] on SetViewport entry
 const CAVE_END: usize = 0x5F40FF0; // end of the zero-filled .text tail
 const MENU_CAVE: usize = 0x5F40B00;
-// shortcut: the sidebar is recognised by wrapper fields +0x70/+0x74 (stable over three runs); if an update changes
-// them the submenus simply stay unscaled. A dead root is read from freed heap, which the game's pools keep mapped.
-const SIDEBAR_ID: (u32, u32) = (0x10, 0x7b);
+// Title-specific sidebar wrapper fields (+0x70/+0x74) are loaded from title-hooks.local.ini.
 static MENU_STATE: [std::sync::atomic::AtomicUsize; 4] = [const { std::sync::atomic::AtomicUsize::new(0) }; 4];
 
-fn menu_cave(w: u32, h: u32, s: f64, state: usize) -> Vec<u8> {
+fn menu_cave(w: u32, h: u32, s: f64, state: usize, sidebar_id: (u32, u32)) -> Vec<u8> {
     let (cw, ch) = ((w as f64 * s).round() as u32, (h as f64 * s).round() as u32);
     let mut c = Vec::new();
     let mut fix: Vec<(usize, &str)> = vec![]; // rel32 slots to patch once the labels are known
@@ -117,8 +115,8 @@ fn menu_cave(w: u32, h: u32, s: f64, state: usize) -> Vec<u8> {
     c.extend(hex("4c399c24b0000000")); jcc(&mut c, "0f85", "check"); // cmp [rsp+0xb0], r11
     c.extend(hex("4d8b1a")); // mov r11, [r10]: root wrapper
     c.extend(hex("4d85db")); jcc(&mut c, "0f84", "root"); // test r11, r11
-    c.extend(hex("41817b70")); c.extend(SIDEBAR_ID.0.to_le_bytes()); jcc(&mut c, "0f85", "root");
-    c.extend(hex("41817b74")); c.extend(SIDEBAR_ID.1.to_le_bytes()); jcc(&mut c, "0f85", "root");
+    c.extend(hex("41817b70")); c.extend(sidebar_id.0.to_le_bytes()); jcc(&mut c, "0f85", "root");
+    c.extend(hex("41817b74")); c.extend(sidebar_id.1.to_le_bytes()); jcc(&mut c, "0f85", "root");
     c.extend(hex("4d8b9bc0000000")); // mov r11, [r11+0xc0]: its movie
     c.extend(hex("4d3b5a08")); jcc(&mut c, "0f85", "root"); // cmp r11, [r10+8]
     c.extend(hex("49897210")); c.extend(hex("49894a18")); jcc(&mut c, "e9", "size"); // mark (rsi, rcx)
@@ -426,7 +424,7 @@ fn loading_art() -> Vec<Patch> {
 /// Patches that only exist in memory: the menu cave lives in the zero-filled tail of the last .text page,
 /// which is not in the exe file, and points at a static of this dll. `hud_at`: RVA of HUD_MEM fresh bytes for
 /// the HUD stubs (None = no HUD scaling).
-fn memory_only(o: &Options, hud_at: Option<usize>, pages_at: Option<usize>) -> Vec<Patch> {
+fn memory_only(o: &Options, hud_at: Option<usize>, pages_at: Option<usize>, hooks: &crate::title_hooks::TitleHooks) -> Vec<Patch> {
     let Some((rx, ry)) = o.res else { return vec![] };
     // The submenus are laid out at the HUD's factor (hud_k: 4K proportions, then hud_scale), not at 4K's: with hud_scale 1.2
     // the pause map's cursor ring and blips took the 4K layout while the rest of its UI took the scaled one.
@@ -462,12 +460,12 @@ fn memory_only(o: &Options, hud_at: Option<usize>, pages_at: Option<usize>) -> V
     }
     let mut entry = None;
     if let Some(k) = menu_k {
-        let cave = menu_cave(rx, ry, k, MENU_STATE.as_ptr() as usize);
+        let cave = menu_cave(rx, ry, k, MENU_STATE.as_ptr() as usize, hooks.sidebar_id);
         p.push((MENU_CAVE, vec![0; cave.len()], cave));
         entry = Some(MENU_CAVE);
     }
     if let (Some(k), Some(at)) = (hud_k(o), hud_at) {
-        let (code, mut sites) = hud_stubs(rx, ry, k, at, plane_requested(o));
+        let (code, mut sites) = hud_stubs(rx, ry, k, at, plane_requested(o), hooks);
         p.push((at, vec![0; code.len()], code));
         p.append(&mut sites);
     }
@@ -490,12 +488,10 @@ fn memory_only(o: &Options, hud_at: Option<usize>, pages_at: Option<usize>) -> V
 // Notes: notes/HUD-SCALE.md (gitignored).
 const UI_SIZE: usize = 0x92D7924;
 const HUD_UPDATE: usize = 0x590C90; // per-wrapper update (rcx = wrapper): viewport re-apply, Advance, display
-const HUD_HASHES: [u32; 2] = [0x944FA9D9, 0x3D88F3F5]; // joaat("hud"), joaat("minimap") at [[wrapper+0xb0]]
 pub const HUD_MEM: usize = 0x2000;
 /// Bytes for the moved page array of the page pool (its qword per 64 KB page; 0x20000 pages = 8 GB).
 pub const PAGES_MEM: usize = 0x100000;
-// Every instruction that loads UI_SIZE (+0 or +4) through a rip-relative operand, with its bytes.
-const HUD_SITES: [(usize, &str); 66] = [(0x323910E, "4c8d350fe80906"), (0x323911C, "4c8d2505e80906"), (0x5B6D756, "488d15cba17603"), (0x5B6D7BF, "488d0d5ea17603"),(0x1204CA, "c5fa2a0552741b09"), (0x1204E1, "c5f22a0d3f741b09"), (0x20B464, "c5f96e05bcc40c09"), (0x20B46C, "c4e3792205aec40c0901"), (0x73C7C0, "c5fa2a055cb1b908"), (0x73C7C8, "c5f22a0d58b1b908"), (0x961776, "8b05ac619708"), (0x96177C, "448b0da1619708"), (0xCAB820, "8b05fec06208"), (0xCAB828, "8b05fac06208"), (0x156B7A7, "c5fa2a0575c1d607"), (0x156B7D7, "c5f22a0d49c1d607"), (0x17C0BFA, "3b05246db107"), (0x17C0C08, "3b051a6db107"), (0x1833FE3, "c5f22a0d3d39aa07"), (0x1833FED, "c5fa2a052f39aa07"), (0x1A4B883, "c5f96e0599c08807"), (0x1A4B88F, "c4e37922058fc0880701"), (0x1EDB02D, "8b0df5c83f07"), (0x1EDB046, "8b05d8c83f07"), (0x1EDC2B4, "448b0d6db63f07"), (0x1EDC2BB, "448b0562b63f07"), (0x1FB4E38, "8b35e62a3207"), (0x1FB4E3E, "8b2de42a3207"), (0x23402DD, "c5f96e053f76f906"), (0x23402F3, "c4e37922352b76f90601"), (0x25D3945, "8b05dd3fd006"), (0x25D394B, "448b0dd23fd006"), (0x25EFAD0, "8b054e7ece06"), (0x25EFAE0, "8b05427ece06"), (0x2627EEF, "8b052ffaca06"), (0x2627EF5, "8b0d2dfaca06"), (0x27F6BC7, "8b35570dae06"), (0x27F6BCD, "8b3d550dae06"), (0x28C0794, "c5f22a058871a106"), (0x28C07B1, "c5f22a0d6f71a106"), (0x28EDCBB, "c5f96e05619c9e06"), (0x28EDD00, "c4e37922051e9c9e0601"), (0x28FDE4A, "8b1dd89a9d06"), (0x28FDE50, "8b2dce9a9d06"), (0x32BCF46, "c5fa2a05d6a90106"), (0x32BCF56, "c5f22a0dcaa90106"), (0x32BE26D, "c5f22a05af960106"), (0x32BE275, "c5f22a0dab960106"), (0x3A00051, "c5f96e05cb788d05"), (0x3A00086, "c4e379220598788d0501"), (0x3C2DD60, "c5fa2a05bc9b6a05"), (0x3C2DD68, "c5f22a0db89b6a05"), (0x4F21F00, "8b05225a3b04"), (0x4F21F10, "8b050e5a3b04"), (0x5B67ADC, "448b0d45fe7603"), (0x5B67AE3, "448b053afe7603"), (0x5B67BBA, "448b0d67fd7603"), (0x5B67BC1, "448b055cfd7603"), (0x5B6D9CA, "c5fa2a35529f7603"), (0x5B6D9D2, "c5fa2a3d4e9f7603"), (0x5BC2A2C, "8b1df24e7103"), (0x5BC2A32, "8b2df04e7103"), (0x5BFA640, "8b05ded26d03"), (0x5BFA648, "448b05d9d26d03"), (0x5EFBD20, "8b05febb3d03"), (0x5EFBD28, "8b05fabb3d03")];
+// HUD_HASHES and HUD_SITES are loaded from the untracked local config (`title-hooks.local.ini`).
 
 /// The menus and HUD are designed for 3840x2160: the factor that lays them out for a screen at least that big in both
 /// directions. Below 16:9 the width decides (by height alone, 4:3 got 2880 wide and menu columns overlapped).
@@ -538,13 +534,13 @@ impl Asm {
         }
     }
     /// r10d = [[reg+0xb0]] when that is a plausible pointer; jump to `yes` for the hud/minimap hashes, else `no`.
-    fn hud_hash(&mut self, rcx: bool, yes: &'static str, no: &'static str) -> &mut Self {
+    fn hud_hash(&mut self, rcx: bool, hashes: [u32; 2], yes: &'static str, no: &'static str) -> &mut Self {
         self.b(if rcx { "4c8b91b0000000" } else { "4c8b96b0000000" }) // mov r10, [rcx/rsi+0xb0]
             .b("4981fa00000100").j("0f82", no) // cmp r10, 0x10000; jb
             .b("49bbffffffffff7f0000").b("4d39da").j("0f87", no) // cmp r10, 0x7fffffffffff; ja
             .b("41f6c207").j("0f85", no) // test r10b, 7; jnz
             .b("458b12"); // mov r10d, [r10]
-        for h in HUD_HASHES { self.b("4181fa").d(h).j("0f84", yes); }
+        for h in hashes { self.b("4181fa").d(h).j("0f84", yes); }
         self.j("e9", no)
     }
 }
@@ -591,7 +587,7 @@ impl Asm {
 /// notes/tools/vp.py), then code. Switch 0: every read of the UI size returns the scaled size; the game then sizes
 /// every movie's render target and viewport for it and draws it back over the screen. 1: everything native.
 /// 2: like 0, but only threads inside a hud/minimap update.
-fn hud_stubs(w: u32, h: u32, k: f64, at: usize, plane: bool) -> (Vec<u8>, Vec<Patch>) {
+fn hud_stubs(w: u32, h: u32, k: f64, at: usize, plane: bool, hooks: &crate::title_hooks::TitleHooks) -> (Vec<u8>, Vec<Patch>) {
     let (tids, gs, off) = (at, at + 0x20, at + 0x28);
     let r = |v: f64| v.round() as u32;
     let mut a = Asm { at, c: vec![0; 0x20], labels: vec![], fix: vec![] };
@@ -614,7 +610,7 @@ fn hud_stubs(w: u32, h: u32, k: f64, at: usize, plane: bool) -> (Vec<u8>, Vec<Pa
     a.l("upd_chk").b("4d39da").j("0f85", "upd_hash") // mov r10, [rcx+0xa0]; cmp r10, r11; jne
         .b("4c8b91c0000000").b("4d85d2").j("0f84", "upd_hash").b("49bb").c.extend((sw as u64 | (sh as u64) << 32).to_le_bytes());
     a.b("4d399aa8000000").j("0f85", "upd_hash").b("8089cc00000040"); // cmp [movie+0xa8], (sw, sh) ints; jne; or byte [rcx+0xcc], 0x40
-    a.l("upd_hash").hud_hash(true, "upd_hud", "upd_orig")
+    a.l("upd_hash").hud_hash(true, hooks.hud_hashes, "upd_hud", "upd_orig")
         .l("upd_orig").b(upd).b("e9").to(HUD_UPDATE + upd.len() / 2)
         .l("upd_hud").b("534883ec20").b("65448b0c2548000000") // push rbx; sub rsp, 0x20; mov r9d, gs:[0x48]
         .b("488d1d").to(tids).b("4531db") // lea rbx, [tids]; xor r11d, r11d
@@ -625,7 +621,8 @@ fn hud_stubs(w: u32, h: u32, k: f64, at: usize, plane: bool) -> (Vec<u8>, Vec<Pa
         .l("upd_s4").b("4883c4205bc3");
     let mut p: Vec<Patch> = vec![];
     // Each load: (flags kept) the scaled copy while the switch is 0 (or 2 on a hud/minimap update thread), else the real one.
-    for (idx, (site, bytes)) in HUD_SITES.into_iter().enumerate() {
+    for (idx, (site, bytes)) in hooks.hud_sites.iter().enumerate() {
+        let site = *site;
         let ins = hex(bytes);
         let n = ins.len();
         let d = if n == 10 { 5 } else { n - 4 }; // vpinsrd carries an imm8 after the displacement
@@ -659,7 +656,7 @@ fn hud_stubs(w: u32, h: u32, k: f64, at: usize, plane: bool) -> (Vec<u8>, Vec<Pa
         j.resize(n, 0x90);
         p.push((site, ins, j));
     }
-    pause_map(&mut a, &mut p, (w, h), (r(w as f64 * k), r(h as f64 * k)), plane);
+    pause_map(&mut a, &mut p, (w, h), (r(w as f64 * k), r(h as f64 * k)), plane, hooks.hud_hashes);
     p.extend(HUD_DEPTH.map(|(at, old)| (at, hex(old), vec![0x90; 6])));
     a.resolve();
     assert!(a.c.len() <= HUD_MEM);
@@ -715,7 +712,7 @@ const MAP_CAM_SIZE: [(usize, &str, &str); 5] = [
     (0x22C76D2, "488b80449a0100", "488b8000ac0100"),     // visible area 0x22c76a0: unprojects (0, 0) and (w, h)
 ];
 
-fn pause_map(a: &mut Asm, p: &mut Vec<Patch>, (w, h): (u32, u32), (sw, sh): (u32, u32), plane: bool) {
+fn pause_map(a: &mut Asm, p: &mut Vec<Patch>, (w, h): (u32, u32), (sw, sh): (u32, u32), plane: bool, _hud_hashes: [u32; 2]) {
     let pair = |x: u32, y: u32| (x as f32).to_bits() as u64 | ((y as f32).to_bits() as u64) << 32;
     let mut hook = |a: &mut Asm, (site, bytes): (usize, &str)| {
         let mut j = vec![0xe9];
@@ -946,9 +943,8 @@ fn offsets(v: &[usize]) -> String {
 }
 
 // ---- game version ----
-/// Game builds the offsets here are for: (PE TimeDateStamp, SizeOfImage) of the mapped game image, version.
-const BUILDS: [(u32, u32, &str); 1] = [(0x6AF783D4, 0xB06D000, "1.0.2.1")];
-/// The game image is far larger than anything else VIctory maps (victory.exe itself is about 17 MB).
+// Supported builds are loaded from untracked `title-hooks.local.ini`.
+/// The game image is far larger than anything else VIctory maps.
 const GAME_MIN_SIZE: u32 = 0x4000000;
 
 /// (TimeDateStamp, SizeOfImage) from a mapped image's PE header.
@@ -960,8 +956,8 @@ fn image_id(read: Read) -> Option<(u32, u32)> {
 }
 
 /// True if the mapped PE image is a game executable rather than a large host/driver DLL (e.g. nvgpucomp64.dll).
-fn is_game_image(id: (u32, u32), read: Read) -> bool {
-    if BUILDS.iter().any(|b| (b.0, b.1) == id) {
+fn is_game_image(id: (u32, u32), read: Read, hooks: &crate::title_hooks::TitleHooks) -> bool {
+    if hooks.builds.iter().any(|b| (b.timestamp, b.size_of_image) == id) {
         return true;
     }
     let Some(pe) = read(0x3c, 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize) else { return false };
@@ -1021,12 +1017,12 @@ fn identity_version(t: &str) -> Option<String> {
 }
 
 /// Logs the game version; false = leave the game alone (not a supported build and ignore_gamever off).
-fn version_ok(o: &Options, id: (u32, u32)) -> bool {
-    if let Some(b) = BUILDS.iter().find(|b| (b.0, b.1) == id) {
-        eprintln!("uw: game version {}", b.2);
+fn version_ok(o: &Options, id: (u32, u32), hooks: &crate::title_hooks::TitleHooks) -> bool {
+    if let Some(b) = hooks.builds.iter().find(|b| (b.timestamp, b.size_of_image) == id) {
+        eprintln!("uw: game version {}", b.version);
         return true;
     }
-    let supported = BUILDS.iter().map(|b| b.2).collect::<Vec<_>>().join(", ");
+    let supported = hooks.builds.iter().map(|b| b.version.as_str()).collect::<Vec<_>>().join(", ");
     let v = format!("{} (build {:08x}-{:x})", config_version().as_deref().unwrap_or("unknown"), id.0, id.1);
     if o.ignore_gamever {
         eprintln!("uw: game version {v} is not supported (supported: {supported}); ignore_gamever = true, patching anyway");
@@ -1043,13 +1039,14 @@ pub fn wanted(o: &Options) -> bool {
 
 /// game_dir from victory.toml (VICTORY_CONFIG, the working directory, or next to this dll).
 fn game_exe() -> Option<PathBuf> {
+    let hooks = crate::title_hooks::load()?;
     let cands = [std::env::var_os("VICTORY_CONFIG").map(PathBuf::from), Some(PathBuf::from("victory.toml")), Some(dll_dir().join("victory.toml"))];
     for c in cands.into_iter().flatten() {
         if let Ok(t) = std::fs::read_to_string(&c) {
             for l in t.lines() {
                 if let Some((k, v)) = l.split_once('=') && k.trim() == "game_dir" {
                     let v = v.trim().trim_matches(|c| c == '\'' || c == '"');
-                    return Some(PathBuf::from(v).join("game_scarlett_master.exe"));
+                    return Some(PathBuf::from(v).join(&hooks.exe_name));
                 }
             }
         }
@@ -1146,6 +1143,10 @@ impl Gate {
 pub(crate) static GATE: Gate = Gate::new();
 
 pub fn memory_patcher(o: Options) {
+    let Some(hooks) = crate::title_hooks::load() else {
+        eprintln!("uw: no title-hooks.local.ini found; ultrawide patches disabled");
+        return;
+    };
     let start = std::time::Instant::now();
     // VODKA: built into vodka.exe, whose own image is large enough to look like a candidate; skip it.
     let own = unsafe { crate::sys::GetModuleHandleW(std::ptr::null()) } as usize;
@@ -1170,7 +1171,7 @@ pub fn memory_patcher(o: Options) {
                 let ok = match seen.iter().find(|s| s.0 == base && s.1 == id) {
                     Some(&(_, _, ok)) => ok,
                     None => {
-                        let ok = is_game_image(id, &read) && version_ok(&o, id);
+                        let ok = is_game_image(id, &read, hooks) && version_ok(&o, id, hooks);
                         seen.push((base, id, ok));
                         ok
                     }
@@ -1190,7 +1191,7 @@ pub fn memory_patcher(o: Options) {
                     if pages_mem.is_none() { eprintln!("uw: no memory near the game for the page pool"); }
                 }
                 let pages_at = pages_mem.filter(|h| h.0 == base).map(|h| h.1.wrapping_sub(base));
-                let extra = memory_only(&o, hud_at, pages_at);
+                let extra = memory_only(&o, hud_at, pages_at, hooks);
                 let extra_bad = differing(&extra, &read);
                 let plane = hud_at.filter(|_| extra_bad.is_empty() && plane_requested(&o));
                 let list = patch_list(&o, &read).map(|mut l| {
@@ -1272,13 +1273,14 @@ mod tests {
 
     #[test]
     fn game_version_is_read_from_the_header_and_the_config() {
+        let h = crate::title_hooks::fixture();
         let mut img = vec![0u8; 0x200];
         img[0x3c] = 0x80;
         img[0x80..0x84].copy_from_slice(b"PE\0\0");
-        img[0x88..0x8c].copy_from_slice(&0x6AF783D4u32.to_le_bytes());
-        img[0xd0..0xd4].copy_from_slice(&0xB06D000u32.to_le_bytes());
+        img[0x88..0x8c].copy_from_slice(&h.builds[0].timestamp.to_le_bytes());
+        img[0xd0..0xd4].copy_from_slice(&h.builds[0].size_of_image.to_le_bytes());
         let read = |rva: usize, n: usize| img.get(rva..rva + n).map(|b| b.to_vec());
-        assert_eq!(super::image_id(&read), Some((super::BUILDS[0].0, super::BUILDS[0].1)));
+        assert_eq!(super::image_id(&read), Some((h.builds[0].timestamp, h.builds[0].size_of_image)));
         let cfg = r#"<Game><Identity Name="x" Publisher="CN=y" Version="1.0.2.1" /><ExecutableList Version="9"/>"#;
         assert_eq!(super::identity_version(cfg).as_deref(), Some("1.0.2.1"));
         assert_eq!(super::offsets(&(1..=10).collect::<Vec<_>>()), "0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8 and 2 more");
@@ -1291,7 +1293,7 @@ mod tests {
 
     #[test]
     fn memory_near_the_game_is_looked_for_below_it_too() {
-        let size = super::BUILDS[0].1 as usize;
+        let size = crate::title_hooks::fixture().builds[0].size_of_image as usize;
         for (base, bytes) in [(HIGH_BASE, super::HUD_MEM), (HIGH_BASE, super::PAGES_MEM), (0x1_4000_0000, super::PAGES_MEM), (0x2_0000, 0x1000)] {
             let all: Vec<usize> = super::near_addresses(base, size, bytes).collect();
             assert!(all[0] >= base + size, "above the game first");
@@ -1309,7 +1311,7 @@ mod tests {
     #[test]
     fn a_game_at_the_top_of_the_address_space_still_gets_its_memory() {
         // A header with only the image size; alloc_near reads nothing else.
-        let size = super::BUILDS[0].1;
+        let size = crate::title_hooks::fixture().builds[0].size_of_image;
         let read = |rva: usize, _: usize| Some(match rva { 0x3c => 0x80u32, 0xd0 => size, _ => 0 }.to_le_bytes().to_vec());
         let at = super::alloc_near(HIGH_BASE, &read, super::HUD_MEM).expect("memory near the game");
         assert!(at + super::HUD_MEM <= HIGH_BASE);
@@ -1323,17 +1325,18 @@ mod tests {
 
     #[test]
     fn the_hud_stubs_reach_the_game_from_below_it() {
+        let Some(hooks) = crate::title_hooks::load() else { return };
         let (w, h, k) = (1920, 1200, 2.0);
         let base = HIGH_BASE;
         let dest = |at: usize, code: &[u8], i: usize| { // where the rel32 at code[i] leads
             let next = base.wrapping_add(at) + i + 4;
             next.wrapping_add_signed(i32::from_le_bytes(code[i..i + 4].try_into().unwrap()) as isize)
         };
-        for block in [base - 0x10000, base - 0x4000 * 0x10000, base + super::BUILDS[0].1 as usize + 0x3000] {
+        for block in [base - 0x10000, base - 0x4000 * 0x10000, base + hooks.builds[0].size_of_image as usize + 0x3000] {
             let at = block.wrapping_sub(base);
-            let (code, sites) = super::hud_stubs(w, h, k, at, false);
+            let (code, sites) = super::hud_stubs(w, h, k, at, false, hooks);
             let mut stubs = 0;
-            for (site, old, new) in sites.iter().filter(|s| super::HUD_SITES.iter().any(|h| h.0 == s.0)) {
+            for (site, old, new) in sites.iter().filter(|s| hooks.hud_sites.iter().any(|h| h.0 == s.0)) {
                 let stub = dest(*site, new, 1);
                 assert!((block..block + code.len()).contains(&stub), "{site:#x} jumps to {stub:#x}");
                 // Each stub ends with the game's own load, then the jump back past it.
@@ -1341,7 +1344,7 @@ mod tests {
                 assert!(back.is_some(), "{site:#x} never returns");
                 stubs += 1;
             }
-            assert_eq!(stubs, super::HUD_SITES.len());
+            assert_eq!(stubs, hooks.hud_sites.len());
         }
     }
 
@@ -1382,8 +1385,9 @@ mod tests {
 
     #[test]
     fn native_scale_outside_16_9_uses_the_pause_map_hooks() {
+        let hooks = crate::title_hooks::fixture();
         let mut o = crate::options::Options { res: Some((5120, 2160)), ..Default::default() };
-        let has_map = |o: &crate::options::Options| super::memory_only(o, Some(0xB100000), None)
+        let has_map = |o: &crate::options::Options| super::memory_only(o, Some(0xB100000), None, &hooks)
             .iter().any(|patch| patch.0 == super::MAP_CAM.0);
         assert_eq!(super::ui_size(&o), Some((5171, 2182)));
         assert!(has_map(&o));
@@ -1403,37 +1407,39 @@ mod tests {
 
     #[test]
     fn menu_cave_dump() {
-        let c = super::menu_cave(3440, 1440, 1.5, 0x1122334455667788);
+        let c = super::menu_cave(3440, 1440, 1.5, 0x1122334455667788, (0x10, 0x7b));
         assert_eq!(&c[c.len() - 11..c.len() - 5], &super::hex("56574883ec68")[..]);
     }
 
     #[test]
     fn menu_cave_scale_follows_the_hud_factor() {
         let has = |c: &[u8], k: f32| c.windows(4).any(|w| w == k.to_le_bytes());
-        let (a, b) = (super::menu_cave(3440, 1440, 1.5, 1), super::menu_cave(3440, 1440, 1.25, 1));
+        let (a, b) = (super::menu_cave(3440, 1440, 1.5, 1, (0x10, 0x7b)), super::menu_cave(3440, 1440, 1.25, 1, (0x10, 0x7b)));
         assert!(has(&a, 1.5) && !has(&a, 1.25) && has(&b, 1.25) && !has(&b, 1.5));
     }
 
     #[test]
     fn fit_cave_hooks_the_design_getter() {
+        let hooks = crate::title_hooks::fixture();
         let c = super::fit_cave();
         // ends in jmp to the getter the replaced call went to, and the replaced bytes are the game's
         let end = super::FIT_CAVE + c.len();
         assert_eq!(i32::from_le_bytes(c[c.len() - 4..].try_into().unwrap()) as i64, super::DESIGN_GETTER as i64 - end as i64);
         let o = crate::options::Options { res: Some((3440, 1440)), ..Default::default() };
-        let p = super::memory_only(&o, None, None);
+        let p = super::memory_only(&o, None, None, &hooks);
         assert!(p.iter().any(|(at, old, new)| *at == super::FIT_HOOK && *old == super::hex("e8497d51ff") && new[0] == 0xe8));
     }
 
     #[test]
     fn loading_art_is_fitted_unless_fill() {
+        let hooks = crate::title_hooks::fixture();
         let (c, _) = super::showall_cave();
         assert!(super::SHOWALL_CAVE + c.len() <= super::MENU_CAVE);
         assert!(super::FIT_CAVE + super::fit_cave().len() <= super::SHOWALL_CAVE);
         let o = |fill| crate::options::Options { res: Some((3440, 1440)), loading_fill: fill, ..Default::default() };
         let hooked = |p: Vec<super::Patch>| p.iter().any(|x| x.0 == super::SCALE_MODE_READ && x.1 == super::hex("8b86f0000000"));
-        assert!(hooked(super::memory_only(&o(false), None, None)));
-        assert!(!hooked(super::memory_only(&o(true), None, None)));
+        assert!(hooked(super::memory_only(&o(false), None, None, &hooks)));
+        assert!(!hooked(super::memory_only(&o(true), None, None, &hooks)));
     }
 
     #[test]
@@ -1464,9 +1470,10 @@ mod tests {
                     && (at + *i + 7).wrapping_add_signed(i32::from_le_bytes(b[2..6].try_into().unwrap()) as isize) == addr
             }).count()
         };
+        let Some(hooks) = crate::title_hooks::load() else { return };
         for (w, h, k) in [(3440, 1440, 1.5), (2560, 1080, 2.0)] {
-            let (stock, old) = super::hud_stubs(w, h, k, at, false);
-            let (plane, sites) = super::hud_stubs(w, h, k, at, true);
+            let (stock, old) = super::hud_stubs(w, h, k, at, false, hooks);
+            let (plane, sites) = super::hud_stubs(w, h, k, at, true, hooks);
             assert_eq!(plane[super::PLANE_FLAG], 0);
             assert_eq!(sites.len(), old.len());
             assert!(sites.iter().zip(&old).all(|(a, b)| a.0 == b.0 && a.1 == b.1 && a.2.len() == b.2.len()));
@@ -1480,9 +1487,10 @@ mod tests {
 
     #[test]
     fn hud_stubs_dump() {
+        let Some(hooks) = crate::title_hooks::load() else { return };
         let at = 0xB100000;
-        let (c, p) = super::hud_stubs(3440, 1440, 1.5, at, false);
-        assert_eq!(p.len(), 78 + super::MAP_CAM_SIZE.len() + super::HUD_DEPTH.len());
+        let (c, p) = super::hud_stubs(3440, 1440, 1.5, at, false, hooks);
+        assert_eq!(p.len(), hooks.hud_sites.len() + 12 + super::MAP_CAM_SIZE.len() + super::HUD_DEPTH.len());
         assert_eq!(&c[0x20..0x28], &[0x28, 0x14, 0, 0, 0x70, 0x08, 0, 0]); // 5160 x 2160
         let cam = |a: &usize| super::MAP_CAM_SIZE.iter().any(|m| m.0 == *a) || super::HUD_DEPTH.iter().any(|d| d.0 == *a); // in-place edits, not hooks
         assert!(p.iter().all(|(a, old, new)| old.len() == new.len() && *a < at && (cam(a) || new[0] == 0xe9)));
@@ -1490,6 +1498,7 @@ mod tests {
 
     #[test]
     fn non_game_large_dlls_are_skipped_by_is_game_image() {
+        let hooks = crate::title_hooks::fixture();
         let mut img = vec![0u8; 0x400];
         img[0x3c] = 0x80;
         img[0x80..0x84].copy_from_slice(b"PE\0\0");
@@ -1503,16 +1512,16 @@ mod tests {
         img[0x188..0x188 + 6].copy_from_slice(b".text\0");
         let read = |rva: usize, n: usize| img.get(rva..rva + n).map(|b| b.to_vec());
         // Unknown build with .dll export and no .xbld must be rejected (e.g. 6ae0fbe3-6e46000)
-        assert!(!super::is_game_image((0x6ae0fbe3, 0x6e46000), &read));
-        // Known build is accepted even without scanning sections
-        assert!(super::is_game_image((0x6AF783D4, 0xB06D000), &read));
+        assert!(!super::is_game_image((0x6ae0fbe3, 0x6e46000), &read, &hooks));
+        // Known build from config is accepted even without scanning sections
+        assert!(super::is_game_image((hooks.builds[0].timestamp, hooks.builds[0].size_of_image), &read, &hooks));
         // Unknown build with .exe export name is accepted
-        img[0x240..0x240 + 25].copy_from_slice(b"game_scarlett_master.exe\0");
-        assert!(super::is_game_image((0x11111111, 0xB06D000), &|rva, n| img.get(rva..rva + n).map(|b| b.to_vec())));
+        img[0x240..0x240 + 15].copy_from_slice(b"test_title.exe\0");
+        assert!(super::is_game_image((0x11111111, 0xB06D000), &|rva, n| img.get(rva..rva + n).map(|b| b.to_vec()), &hooks));
         // Unknown build with .xbld section is accepted even without export name
         img[0x240..0x240 + 16].copy_from_slice(b"nvgpucomp64.dll\0");
         img[0x188..0x188 + 6].copy_from_slice(b".xbld\0");
-        assert!(super::is_game_image((0x11111111, 0xB06D000), &|rva, n| img.get(rva..rva + n).map(|b| b.to_vec())));
+        assert!(super::is_game_image((0x11111111, 0xB06D000), &|rva, n| img.get(rva..rva + n).map(|b| b.to_vec()), &hooks));
     }
 
     #[test]

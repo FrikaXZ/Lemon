@@ -12,6 +12,7 @@
 mod options;
 mod patches;
 mod sys;
+mod title_hooks;
 mod window;
 
 pub use patches::enable_ui_plane;

@@ -37,9 +37,10 @@ pub(crate) fn installed_build_id(path: &Path) -> Option<String> {
     Some(std::str::from_utf8(stamp).ok()?.trim_end_matches(';').to_owned())
 }
 
-const RELEASE_HOST: &str = "git.gtahub.st";
-const RELEASE_API: &str = "https://git.gtahub.st/api/v1/repos/skuza/vodka/releases";
-const RELEASE_PAGE: &str = "https://git.gtahub.st/skuza/vodka/releases";
+// Remote update endpoints are disabled in stripped local builds.
+const RELEASE_HOST: &str = "invalid.local";
+const RELEASE_API: &str = "https://invalid.local/api/v1/repos/releases";
+const RELEASE_PAGE: &str = "https://invalid.local/releases";
 pub const ASSET_NAME: &str = "vodka-win64.zip";
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -317,7 +318,18 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 pub fn check() -> Result<UpdateInfo> {
-    history::release(None)
+    Ok(UpdateInfo {
+        current_version: CURRENT_VERSION.to_owned(),
+        latest_version: CURRENT_VERSION.to_owned(),
+        update_available: false,
+        release_name: String::new(),
+        release_url: String::new(),
+        notes: "Remote update checks are disabled in this build.".to_owned(),
+        asset_url: None,
+        asset_size: None,
+        checksums_url: None,
+        source: "disabled".to_owned(),
+    })
 }
 
 fn emit_progress(app: &AppHandle, stage: &str, message: impl Into<String>, bytes: u64, total: Option<u64>) {

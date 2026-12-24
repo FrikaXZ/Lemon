@@ -47,6 +47,10 @@ diagnostics = []
 replay = []
 # NVIDIA's Aftermath (`aftermath.rs`): off in every build unless asked for.
 aftermath = []
+# AMD RDNA-specific runtime driver workarounds (off by default for NVIDIA-only builds).
+amd-workarounds = ["larp-shader/amd-workarounds"]
+# Intel XeSS super resolution and frame generation (off by default for NVIDIA-only builds).
+xess = []
 
 [lints]
 workspace = true
