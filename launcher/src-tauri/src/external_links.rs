@@ -2,7 +2,7 @@
 /// Empty URLs are intentionally disabled until a Lemon-VI destination is provided.
 pub(crate) const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("sdk-license", "https://learn.microsoft.com/legal/windows-sdk/license"),
-    ("website", ""),
+    ("website", "https://lemonvi.com"),
     ("report-issue", ""),
     ("fluxer", ""),
     ("kofi", "https://ko-fi.com/lemonviproject"),
