@@ -1,7 +1,7 @@
 export const EXTERNAL_LINKS = Object.freeze({
   website: '',
   fluxer: '',
-  kofi: '',
+  kofi: 'https://ko-fi.com/lemonviproject',
   radicle: '',
   discord: '',
   github: '',

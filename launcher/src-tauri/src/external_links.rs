@@ -5,7 +5,7 @@ pub(crate) const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("website", ""),
     ("report-issue", ""),
     ("fluxer", ""),
-    ("kofi", ""),
+    ("kofi", "https://ko-fi.com/lemonviproject"),
     ("radicle", ""),
     ("discord", ""),
     ("github", ""),
