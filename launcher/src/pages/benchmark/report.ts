@@ -1,5 +1,6 @@
 import type { BenchmarkRun, BenchmarkSummary } from '../../api/benchmark'
 import virageIcon from '../../assets/virage-icon.png'
+import { EXTERNAL_LINKS } from '../../external-links'
 
 export interface ReportLocale {
   title: string
@@ -204,7 +205,9 @@ export async function renderReport(
   ctx.drawImage(icon, MARGIN, HEIGHT - 72, iconSize, iconSize)
   const footX = MARGIN + iconSize + 14
   text(locale.credit + '  ·  The VIrage Team  ·  GPLv3+', footX, HEIGHT - 52, `700 16px ${theme.sans}`, theme.fg)
-  text('https://github.com/VIrage-bench/VIrage', footX, HEIGHT - 30, `15px ${theme.sans}`, theme.accent)
+  if (EXTERNAL_LINKS.virage) {
+    text(EXTERNAL_LINKS.virage, footX, HEIGHT - 30, `15px ${theme.sans}`, theme.accent)
+  }
 
   return new Promise((resolve, reject) => {
     canvas.toBlob(blob => (blob ? resolve({ blob, canvas }) : reject(new Error(locale.failure))), 'image/png')

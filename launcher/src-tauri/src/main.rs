@@ -7,6 +7,7 @@ mod config;
 mod cpu;
 mod diagnostics;
 mod displays;
+mod external_links;
 mod first_run;
 mod hardware;
 mod instance;
@@ -745,15 +746,7 @@ async fn install_update(
 }
 
 /// Community links the launcher may open. Only these fixed URLs are accepted.
-const COMMUNITY_LINKS: &[(&str, &str)] = &[
-    ("sdk-license", "https://learn.microsoft.com/legal/windows-sdk/license"),
-    ("report-issue", diagnostics::ISSUE_URL),
-    ("fluxer", "https://fluxer.gg/KWtkSeP9"),
-    ("kofi", "https://ko-fi.com/skuza"),
-    ("larpcity-releases", "https://github.com/larpcity/larp/releases"),
-    ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
-    ("virage", "https://github.com/VIrage-bench/VIrage"),
-];
+const COMMUNITY_LINKS: &[(&str, &str)] = external_links::COMMUNITY_LINKS;
 
 /// The folder `vodka.exe` runs from (its runtimes, the MFG ini), or the
 /// launcher's own folder when vodka.exe is not chosen yet.
@@ -863,6 +856,9 @@ fn open_link(name: String) -> Reply<()> {
             .find(|(key, _)| *key == name)
             .map(|(_, url)| *url)
             .context("Unknown link")?;
+        if url.is_empty() {
+            anyhow::bail!("Link is not configured");
+        }
         platform::open(url.as_ref())
     })())
 }
