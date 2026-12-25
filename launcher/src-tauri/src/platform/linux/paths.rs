@@ -199,7 +199,7 @@ pub(crate) fn save_candidates() -> Vec<(PathBuf, String)> {
     [
         env.data().map(|d| d.join("data")),
         env.xdg("XDG_CONFIG_HOME", ".config")
-            .map(|d| d.join("app.skuza.vodka/data")),
+            .map(|d| d.join("com.lemonvi.launcher/data")),
         env.xdg("XDG_DATA_HOME", ".local/share")
             .map(|d| d.join("larp/data")),
     ]

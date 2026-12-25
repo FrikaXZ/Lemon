@@ -13,7 +13,7 @@ use tauri::{AppHandle, Manager, async_runtime};
 use crate::{process, quick_play, settings};
 
 const RESTART: &str = "--after-update=";
-const RESERVED: &str = "VODKA is restarting after an update. Try again in a moment.";
+const RESERVED: &str = "Lemon-VI is restarting after an update. Try again in a moment.";
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 // Linux flock survives a concurrent fork until the child reaches exec, even

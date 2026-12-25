@@ -85,7 +85,9 @@ export function listSeparator(): string {
 }
 
 export function t(source: string, ...args: (string | number)[]): string {
-  const text = Object.hasOwn(messages, source) ? messages[source] : source
+  const text = (Object.hasOwn(messages, source) ? messages[source] : source)
+    .replace(/VODKA/g, 'Lemon-VI')
+    .replace(/Vodka/g, 'Lemon-VI')
   if (!args.length) return text
   // Keep the two operands together in an RTL sentence. The inner isolates
   // still protect each operand (including Arabic digits and localized units).

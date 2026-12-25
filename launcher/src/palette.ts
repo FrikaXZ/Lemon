@@ -38,7 +38,7 @@ export const PALETTE_PRESETS: PalettePreset[] = [
   {
     id: 'ember',
     backendPreset: 'ember',
-    name: 'VODKA',
+    name: 'Lemon-VI',
     tagline: 'Dark volcanic charcoal & orange',
     scheme: 'dark',
     tokens: {
