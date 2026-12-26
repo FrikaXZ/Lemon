@@ -8,6 +8,9 @@
 //! events to a plain-text file, replacing the previous run's log.
 //!
 //! Set `LARP_SYNC_LOG=1` to write each event synchronously for debugging.
+//! Set `LARP_STARTUP_LOG_FILE` to an absolute path for a dedicated startup
+//! milestone and process-memory log. It defaults to
+//! `<LARP_CACHE_DIR>/lemon-startup.log`.
 //!
 //! # Levels
 //!
@@ -673,7 +676,10 @@ mod tests {
 
         let (tx, rx) = mpsc::channel();
         let (ack, done) = mpsc::sync_channel(1);
-        tx.send(LogMsg::Error(Arc::new(Mutex::new(Some(b"urgent error\n".to_vec()))))).unwrap();
+        tx.send(LogMsg::Error(Arc::new(Mutex::new(Some(
+            b"urgent error\n".to_vec(),
+        )))))
+        .unwrap();
         tx.send(LogMsg::Line(b"tail\n".to_vec())).unwrap();
         tx.send(LogMsg::Flush(ack)).unwrap();
         drop(tx);
@@ -684,13 +690,20 @@ mod tests {
             rx,
             &AtomicU64::new(1),
             &AtomicU64::new(0),
-            FlushProbe { ack: done, ack_seen: &mut ack_seen, output: &mut output },
+            FlushProbe {
+                ack: done,
+                ack_seen: &mut ack_seen,
+                output: &mut output,
+            },
             None,
         );
         // The drain sends the ack after flushing stderr. The next flush is
         // the closing pass, so it must already be able to receive the ack.
         assert_eq!(ack_seen, [false, true]);
-        assert_eq!(output, b"urgent error\ntail\n[logging: dropped 1 events while output was slow]\n");
+        assert_eq!(
+            output,
+            b"urgent error\ntail\n[logging: dropped 1 events while output was slow]\n"
+        );
     }
 
     #[test]

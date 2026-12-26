@@ -26,7 +26,10 @@ pub(crate) fn load_title(
     let manifest = find_title_manifest(dir)
         .and_then(|path| match fs::read_to_string(&path) {
             Ok(text) => {
-                if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("txt")) {
+                if path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
+                {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     println!("manifest        {name} (fallback)");
                 }
@@ -78,14 +81,16 @@ fn start_pgo_flusher() {
     unsafe extern "C" {
         fn __llvm_profile_write_file() -> i32;
     }
-    let _ = std::thread::Builder::new().name("pgo-flush".into()).spawn(|| {
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(30));
-            // SAFETY: libclang_rt.profile is linked when built with -Cprofile-generate.
-            let rc = unsafe { __llvm_profile_write_file() };
-            tracing::info!(rc, "pgo: flushed llvm profile data");
-        }
-    });
+    let _ = std::thread::Builder::new()
+        .name("pgo-flush".into())
+        .spawn(|| {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                // SAFETY: libclang_rt.profile is linked when built with -Cprofile-generate.
+                let rc = unsafe { __llvm_profile_write_file() };
+                tracing::info!(rc, "pgo: flushed llvm profile data");
+            }
+        });
 }
 
 pub fn run(
@@ -98,17 +103,36 @@ pub fn run(
     card_budget: Option<u64>,
     title_args: &[String],
 ) -> Result<()> {
+    use std::time::Instant;
+
+    let warmup_started = Instant::now();
+    let config_started = Instant::now();
     #[cfg(feature = "pgo-flush")]
     start_pgo_flusher();
-    use std::sync::Arc;
     use larp_hle::{HleResolver, HostPolicy};
     use larp_loader::{BindReport, UnimplementedPolicy, WithTitleDlls};
+    use std::sync::Arc;
 
     // A title that relaunched itself: the old process must be gone first.
     larp_hle::modules::lifecycle::wait_for_previous();
-    let cfg = larp_core::Config::load()?;
-    let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
-    let mut prepared = larp_loader::prepare(&original)?;
+    let cfg = larp_core::Config::load().inspect_err(|error| {
+        larp_core::startup::milestone_error("configuration", error);
+    })?;
+    tracing::debug!(
+        ms = config_started.elapsed().as_millis(),
+        "startup timing: configuration"
+    );
+    larp_core::startup::milestone(
+        "configuration",
+        &format!("phase_ms={}", larp_core::startup::phase_ms(config_started)),
+    );
+    let image_started = Instant::now();
+    let original = std::fs::read(exe)
+        .with_context(|| format!("reading {}", exe.display()))
+        .inspect_err(|error| larp_core::startup::milestone_error("executable_read", &error))?;
+    let mut prepared = larp_loader::prepare(&original).inspect_err(|error| {
+        larp_core::startup::milestone_error("executable_prepare", error);
+    })?;
     let hash = prepared.original_hash.to_hex();
     let known = larp_game::identify(&hash);
     match known {
@@ -120,8 +144,12 @@ pub fn run(
     // supported image, and both ends of the table must be file-backed.
     if hash.as_str() == gi_ultra::BUILD {
         let start = prepared.info.rva_to_file_offset(gi_ultra::TABLE);
-        let end = prepared.info.rva_to_file_offset(gi_ultra::TABLE + gi_ultra::SIZE as u32 - 1);
-        let table = start.zip(end).and_then(|(lo, hi)| prepared.bytes.get_mut(lo as usize..=hi as usize));
+        let end = prepared
+            .info
+            .rva_to_file_offset(gi_ultra::TABLE + gi_ultra::SIZE as u32 - 1);
+        let table = start
+            .zip(end)
+            .and_then(|(lo, hi)| prepared.bytes.get_mut(lo as usize..=hi as usize));
         if table.is_some_and(gi_ultra::repair) {
             tracing::info!("reflections: restored finite Ultra GI ranges in the prepared image");
         } else {
@@ -131,15 +159,41 @@ pub fn run(
     let images = cfg.cache_subdir("images")?;
     let shaders = cfg.cache_subdir("shaders")?;
     larp_hle::modules::d3d12x::use_shader_cache(shaders.clone());
+    larp_core::startup::milestone(
+        "asset_and_shader_cache",
+        &format!(
+            "shader_cache={} dstorage_cache={} phase_ms={}",
+            shaders.display(),
+            cfg.cache_subdir("dstorage")
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "unavailable".into()),
+            larp_core::startup::phase_ms(warmup_started)
+        ),
+    );
     crate::translate::install_startup_journal(shaders, crate::BUILD_ID);
     // Our replacement shaders, before the title starts.
     larp_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
     larp_hle::modules::dstorage::use_cache(cfg.cache_subdir("dstorage")?);
-    let image = larp_loader::load(&prepared, &images)?;
+    let image = larp_loader::load(&prepared, &images).inspect_err(|error| {
+        larp_core::startup::milestone_error("executable_load", error);
+    })?;
+    tracing::info!(
+        ms = image_started.elapsed().as_millis(),
+        "startup timing: executable preparation and image load"
+    );
+    larp_core::startup::milestone(
+        "executable_load",
+        &format!(
+            "phase_ms={} base={:#x}",
+            larp_core::startup::phase_ms(image_started),
+            image.base()
+        ),
+    );
     // The title's watchdog is fed while a draw or dispatch waits for its
     // pipeline (`larp_gpu::pipeline`, "wait for every pipeline").
-    if let Some(heartbeat) = larp_loader::watchdog_heartbeat(image.base(), &prepared.original_hash) {
+    if let Some(heartbeat) = larp_loader::watchdog_heartbeat(image.base(), &prepared.original_hash)
+    {
         larp_hle::modules::d3d12x::feed_watchdog_at(heartbeat);
     }
     // The program is mapped from the copy `load` wrote: the file's bytes
@@ -185,7 +239,9 @@ pub fn run(
     });
     println!("console        {}", larp_hle::console::current().name());
     larp_hle::cardmem::ask(card_budget.map(|mb| mb << 20));
-    let dlls = larp_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
+    let dlls = larp_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)
+        .inspect_err(|error| larp_core::startup::milestone_error("title_dll_load", error))?;
+    larp_core::startup::milestone("title_dll_load", &format!("dll_count={}", dlls.len()));
     for (name, dll) in &dlls {
         println!("title dll      {name} at {:#x}", dll.base());
         larp_hle::runtime::set_image_path(dll.base(), &title_dir.join(name));
@@ -216,6 +272,14 @@ pub fn run(
     }
     let exe_name = exe.file_name().unwrap_or_default().to_string_lossy();
     show(&exe_name, image.bind_imports(&with_dlls, policy)?);
+    tracing::debug!(
+        ms = warmup_started.elapsed().as_millis(),
+        "startup timing: configuration, image load and import binding complete"
+    );
+    larp_core::startup::milestone(
+        "import_binding",
+        &format!("phase_ms={}", larp_core::startup::phase_ms(warmup_started)),
+    );
     if !execute {
         println!("not executing (pass --execute to start the title)");
         return Ok(());
@@ -292,7 +356,9 @@ pub fn run(
                             pick,
                         )
                     } {
-                        Ok(()) => println!("prompts        live auto (KBM / PlayStation / Xbox): hook placed"),
+                        Ok(()) => println!(
+                            "prompts        live auto (KBM / PlayStation / Xbox): hook placed"
+                        ),
                         Err(refused) => println!("prompts        live auto: {refused}"),
                     }
                 }
@@ -360,6 +426,7 @@ pub fn run(
     larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks);
     #[cfg(feature = "diagnostics")]
     diagnostics();
+    let hooks_started = std::time::Instant::now();
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
     crate::subrender::recording_threads(&hash, image.base());
     bvh_builder(&image, &hash)?;
@@ -372,7 +439,8 @@ pub fn run(
     // SAFETY: this is the mapped image for this hash, before the title runs.
     unsafe { crate::hooks::range_allocator(&hash, image.base()) };
     crate::pieces::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
-    crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
+    crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20))
+        .map_err(anyhow::Error::msg)?;
     crate::mips::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::streamed_final(&hash, image.base());
     larp_hle::mouselook::install_for(&hash, image.base());
@@ -389,7 +457,21 @@ pub fn run(
     // The upscaler is optional. The GPU is required for CPU-addressed
     // textures, including the first water readback. Stop before spawn_main
     // with the original initialization error instead of aborting there.
-    larp_gpu::require_gameplay_device().map_err(anyhow::Error::msg)?;
+    let device_started = Instant::now();
+    larp_gpu::require_gameplay_device()
+        .inspect_err(|error| larp_core::startup::milestone_error("graphics_runtime", &error))
+        .map_err(anyhow::Error::msg)?;
+    larp_core::startup::milestone(
+        "graphics_device",
+        &format!(
+            "phase_ms={} status=ready",
+            larp_core::startup::phase_ms(device_started)
+        ),
+    );
+    larp_core::startup::milestone(
+        "shader_warmup",
+        &format!("phase_ms={}", larp_core::startup::phase_ms(warmup_started)),
+    );
     if let Some(launch) = evidence {
         launch.device_ready()?;
     }
@@ -402,7 +484,8 @@ pub fn run(
     crate::hooks::settings(&hash, image.base());
     if larp_game::identify(&hash).is_some() {
         // SAFETY: the retail image for this hash, before any title thread starts.
-        unsafe { larp_hle::beer::arm_at_boot(image.base(), rr_at_start) }.map_err(anyhow::Error::msg)?;
+        unsafe { larp_hle::beer::arm_at_boot(image.base(), rr_at_start) }
+            .map_err(anyhow::Error::msg)?;
     } else {
         larp_gpu::rrraw::decline();
     }
@@ -416,10 +499,19 @@ pub fn run(
     unsafe { gi_ultra::full_reflections(&hash, image.base()) };
     crate::hooks::letterbox(&hash, image.base(), image.info().size_of_image as usize);
     crate::hooks::rain_height_range(&hash, image.base());
-    crate::hooks::install_instance_list_guard(&hash, image.base(), image.info().size_of_image as usize);
+    crate::hooks::install_instance_list_guard(
+        &hash,
+        image.base(),
+        image.info().size_of_image as usize,
+    );
     crate::record_room::install(&hash, image.base());
     crate::weather::install(&hash, image.base());
-    crate::rain::install(&hash, image.base(), image.info().size_of_image as usize, crate::weather::installed());
+    crate::rain::install(
+        &hash,
+        image.base(),
+        image.info().size_of_image as usize,
+        crate::weather::installed(),
+    );
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::mip_counts(&hash, image.base());
     #[cfg(feature = "diagnostics")]
@@ -437,8 +529,29 @@ pub fn run(
     larp_hle::runtime::set_title_dll_loader(Box::new(move |file| {
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
+    tracing::info!(
+        ms = hooks_started.elapsed().as_millis(),
+        total_ms = warmup_started.elapsed().as_millis(),
+        "startup timing: hook installation complete, starting title"
+    );
+    larp_core::startup::milestone(
+        "hook_installation",
+        &format!(
+            "phase_ms={} total_ms={}",
+            larp_core::startup::phase_ms(hooks_started),
+            larp_core::startup::phase_ms(warmup_started)
+        ),
+    );
     // SAFETY: imports are bound; from here on we run title code.
-    let main = unsafe { Arc::new(image).spawn_main(dlls, larp_hle::modules::placement::title_main_thread)? };
+    larp_core::startup::milestone(
+        "title_entry",
+        &format!("total_ms={}", larp_core::startup::phase_ms(warmup_started)),
+    );
+    let main = unsafe {
+        Arc::new(image)
+            .spawn_main(dlls, larp_hle::modules::placement::title_main_thread)
+            .inspect_err(|error| larp_core::startup::milestone_error("title_entry", error))?
+    };
     let code = main
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
@@ -466,19 +579,36 @@ fn bvh_builder(image: &larp_loader::LoadedImage, hash: &str) -> Result<()> {
     const PREBUILD: &str = "?GetRaytracingAccelerationStructurePrebuildInfo@XboxBvhBuilder@@";
     let imports = [
         (PREBUILD, bvh::prebuild as *const () as usize),
-        ("?BuildRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@", bvh::build as *const () as usize),
-        ("?RehydrateRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@", bvh::rehydrate as *const () as usize),
-        ("?CopyRaytracingAccelerationStructure@XboxBvhBuilder@@", bvh::copy as *const () as usize),
+        (
+            "?BuildRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@",
+            bvh::build as *const () as usize,
+        ),
+        (
+            "?RehydrateRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@",
+            bvh::rehydrate as *const () as usize,
+        ),
+        (
+            "?CopyRaytracingAccelerationStructure@XboxBvhBuilder@@",
+            bvh::copy as *const () as usize,
+        ),
     ];
     // All four first: one missing, or bound to nothing (the prebuild's is called without host
     // ray tracing), leaves every slot as it was.
-    let bound = |symbol: &str| image.bound_import(DLL, symbol).is_some_and(|(_, at)| at != 0);
+    let bound = |symbol: &str| {
+        image
+            .bound_import(DLL, symbol)
+            .is_some_and(|(_, at)| at != 0)
+    };
     if let Some((missing, _)) = imports.iter().find(|(symbol, _)| !bound(symbol)) {
-        tracing::warn!("hook: none for the ray-tracing structure builder: no bound import {missing}");
+        tracing::warn!(
+            "hook: none for the ray-tracing structure builder: no bound import {missing}"
+        );
         return Ok(());
     }
     if !crate::hooks::bvh_memory(hash, image.base()) {
-        tracing::warn!("hook: none for the ray-tracing structure builder: its structure memory's functions are not detoured");
+        tracing::warn!(
+            "hook: none for the ray-tracing structure builder: its structure memory's functions are not detoured"
+        );
         return Ok(());
     }
     let mut console_prebuild = 0;
@@ -518,12 +648,21 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<bool> {
         return Ok(false);
     };
     let imports = [
-        ("ffxCreateContext", dlss::create_context as *const () as usize),
-        ("ffxDestroyContext", dlss::destroy_context as *const () as usize),
+        (
+            "ffxCreateContext",
+            dlss::create_context as *const () as usize,
+        ),
+        (
+            "ffxDestroyContext",
+            dlss::destroy_context as *const () as usize,
+        ),
         ("ffxDispatch", dlss::dispatch as *const () as usize),
         ("ffxQuery", dlss::query as *const () as usize),
     ];
-    if let Some((missing, _)) = imports.iter().find(|(symbol, _)| image.bound_import(DLL, symbol).is_none()) {
+    if let Some((missing, _)) = imports
+        .iter()
+        .find(|(symbol, _)| image.bound_import(DLL, symbol).is_none())
+    {
         not_used(&format!("no import {missing}"));
         return Ok(false);
     }
@@ -582,9 +721,15 @@ fn apply_denoiser_patches(hash: &str, base: usize, _rr_active: bool) {
     // 16-34% reflective-scene GPU regressions (PR #930 A/B). Explicit opt-in
     // remains available via `LARP_TITLE_DENOISERS=0` or `=reflections`.
     let (why, lists): (&str, &[&[larp_game::CodePatch]]) = if setting == "0" {
-        ("LARP_TITLE_DENOISERS=0", &[build.denoiser_filters, build.denoiser_histories])
+        (
+            "LARP_TITLE_DENOISERS=0",
+            &[build.denoiser_filters, build.denoiser_histories],
+        )
     } else if setting.eq_ignore_ascii_case("reflections") {
-        ("LARP_TITLE_DENOISERS=reflections", &[build.denoiser_filters])
+        (
+            "LARP_TITLE_DENOISERS=reflections",
+            &[build.denoiser_filters],
+        )
     } else {
         ("", &[])
     };
@@ -594,7 +739,11 @@ fn apply_denoiser_patches(hash: &str, base: usize, _rr_active: bool) {
             // SAFETY: checked `expect` bytes inside the mapped title image before title threads start.
             match unsafe { larp_loader::patch(base + p.rva, p.expect, p.write) } {
                 Ok(()) => patched += 1,
-                Err(e) => tracing::warn!(patch = p.name, rva = format_args!("{:#x}", p.rva), "{why}: denoiser patch skipped: {e}"),
+                Err(e) => tracing::warn!(
+                    patch = p.name,
+                    rva = format_args!("{:#x}", p.rva),
+                    "{why}: denoiser patch skipped: {e}"
+                ),
             }
         }
     }
@@ -612,7 +761,11 @@ fn apply_level_patches(hash: &str, base: usize) {
         // SAFETY: checked `expect` bytes inside the mapped title image before title threads start.
         match unsafe { larp_loader::patch(base + p.rva, p.expect, p.write) } {
             Ok(()) => tracing::info!(patch = p.name, "quality levels: title code patched"),
-            Err(e) => tracing::warn!(patch = p.name, rva = format_args!("{:#x}", p.rva), "quality levels: patch skipped: {e}"),
+            Err(e) => tracing::warn!(
+                patch = p.name,
+                rva = format_args!("{:#x}", p.rva),
+                "quality levels: patch skipped: {e}"
+            ),
         }
     }
 }
@@ -661,12 +814,8 @@ impl LateDlls {
             let new = {
                 let mut mapped = self.mapped.lock().unwrap_or_else(|e| e.into_inner());
                 let wanted = |dll: &str| title_dll(&self.host, dll) && image_named(dll).is_none();
-                let new = larp_loader::load_title_dll(
-                    file,
-                    &self.title_dir,
-                    &self.cache_dir,
-                    &wanted,
-                )?;
+                let new =
+                    larp_loader::load_title_dll(file, &self.title_dir, &self.cache_dir, &wanted)?;
                 let hle = larp_hle::HleResolver::new(self.host.clone());
                 let old = larp_loader::WithTitleDlls {
                     inner: &hle,
@@ -763,7 +912,8 @@ mod tests {
             use std::sync::atomic::{AtomicUsize, Ordering};
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("vodka-title-{}-{nonce}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("vodka-title-{}-{nonce}", std::process::id()));
             fs::create_dir(&dir).unwrap();
             Self(dir)
         }
@@ -796,10 +946,19 @@ mod tests {
     #[test]
     fn config_precedes_text_fallback_regardless_of_case() {
         let f = Fixture::new();
-        f.write("MicrosoftGame.Config.txt", "<Game><TitleId>1234</TitleId></Game>");
+        f.write(
+            "MicrosoftGame.Config.txt",
+            "<Game><TitleId>1234</TitleId></Game>",
+        );
         assert_eq!(load_title(&f.0, || None).id, 0x1234);
-        f.write("mICROSOFTgAME.Config", "<Game><TitleId>abcd</TitleId></Game>");
-        assert_eq!(load_title(&f.0, || panic!("valid ID needs no fallback")).id, 0xabcd);
+        f.write(
+            "mICROSOFTgAME.Config",
+            "<Game><TitleId>abcd</TitleId></Game>",
+        );
+        assert_eq!(
+            load_title(&f.0, || panic!("valid ID needs no fallback")).id,
+            0xabcd
+        );
     }
 
     #[test]
@@ -807,12 +966,21 @@ mod tests {
         let f = Fixture::new();
         let data = f.0.join("data");
         assert_eq!(window_file(&data, &f.0), None);
-        f.write("MicrosoftGame.config", "<Game><StoreId>abc</StoreId></Game>");
+        f.write(
+            "MicrosoftGame.config",
+            "<Game><StoreId>abc</StoreId></Game>",
+        );
         assert_eq!(window_file(&data, &f.0), None);
-        f.write("MicrosoftGame.config", "<Game><TitleId>7952987a</TitleId></Game>");
+        f.write(
+            "MicrosoftGame.config",
+            "<Game><TitleId>7952987a</TitleId></Game>",
+        );
         // The same file `run` finds through the title's storage folder.
         let storage = data.join(format!("{ID:08X}/storage"));
-        let title = Title { storage, ..load_title(&f.0, || None) };
+        let title = Title {
+            storage,
+            ..load_title(&f.0, || None)
+        };
         assert_eq!(window_file(&data, &f.0), Some(title.window_file()));
         assert!(!data.exists());
     }
@@ -822,7 +990,10 @@ mod tests {
         let f = Fixture::new();
         fs::create_dir(f.0.join("MicrosoftGame.config")).unwrap();
         assert_eq!(find_title_manifest(&f.0), None);
-        f.write("MICROSOFTGAME.CONFIG.TXT", "<Game><TitleId>1234</TitleId></Game>");
+        f.write(
+            "MICROSOFTGAME.CONFIG.TXT",
+            "<Game><TitleId>1234</TitleId></Game>",
+        );
         assert_eq!(load_title(&f.0, || None).id, 0x1234);
     }
 
@@ -832,7 +1003,10 @@ mod tests {
         let known = || larp_game::identify(larp_game::KNOWN_BUILDS[0].blake3);
         assert_eq!(load_title(&f.0, known).id, ID);
         assert_eq!(load_title(&f.0, || larp_game::identify("unknown")).id, 0);
-        f.write("MicrosoftGame.config", "<Game><StoreId>abc</StoreId></Game>");
+        f.write(
+            "MicrosoftGame.config",
+            "<Game><StoreId>abc</StoreId></Game>",
+        );
         let title = load_title(&f.0, known);
         assert_eq!(title.id, ID);
         assert_eq!(title.store_id, "abc");

@@ -19,8 +19,8 @@ mod rain;
 mod record_room;
 mod run;
 mod shader;
-mod subrender;
 mod shader_manifest;
+mod subrender;
 mod translate;
 mod weather;
 
@@ -311,6 +311,7 @@ fn main() -> Result<()> {
         .then(larp_hle::modules::xmem::reserve_low4g_cushion);
     larp_gpu::overlay::set_version(env!("CARGO_PKG_VERSION"));
     larp_core::logging::init();
+    larp_core::startup::init();
     struct LogFlushGuard;
     impl Drop for LogFlushGuard {
         fn drop(&mut self) {
@@ -351,15 +352,21 @@ fn main() -> Result<()> {
     });
     match cli.command {
         #[cfg(feature = "replay")]
-        Command::ReplayTables { capture, out, iterations, workers } => {
-            larp_gpu::tablefill::replay::run(&capture, &out, iterations, workers)
-                .map_err(anyhow::Error::msg)
-        }
+        Command::ReplayTables {
+            capture,
+            out,
+            iterations,
+            workers,
+        } => larp_gpu::tablefill::replay::run(&capture, &out, iterations, workers)
+            .map_err(anyhow::Error::msg),
         #[cfg(feature = "replay")]
-        Command::Replay { capture, out, candidate, blocks } => {
-            larp_gpu::sharpen::replay::run(&capture, &out, candidate.as_deref(), blocks)
-                .map_err(anyhow::Error::msg)
-        }
+        Command::Replay {
+            capture,
+            out,
+            candidate,
+            blocks,
+        } => larp_gpu::sharpen::replay::run(&capture, &out, candidate.as_deref(), blocks)
+            .map_err(anyhow::Error::msg),
         Command::Inspect {
             file,
             imports,
@@ -403,7 +410,10 @@ fn main() -> Result<()> {
             }
             // `LARP_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
             // there, with the end of the title's slots that follows from it.
-            if let Some(n) = std::env::var("LARP_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
+            if let Some(n) = std::env::var("LARP_VIEW_LIMIT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+            {
                 larp_hle::translate_as_host(n);
             }
             if pipelines {
@@ -411,7 +421,15 @@ fn main() -> Result<()> {
             }
             translate::run(paths, validate, pipelines, list, jobs)
         }
-        Command::ShaderManifest { paths, out, check, jobs, validation_cache, worker, validated_cache } => {
+        Command::ShaderManifest {
+            paths,
+            out,
+            check,
+            jobs,
+            validation_cache,
+            worker,
+            validated_cache,
+        } => {
             if let Some(profile) = worker {
                 anyhow::ensure!(check, "worker requires --check");
                 return shader_manifest::check_profile(
@@ -430,7 +448,10 @@ fn main() -> Result<()> {
             });
             shader_manifest::run(paths, out, check, jobs, validation_cache)
         }
-        Command::ShaderKey { diff, require_equal } => shader_manifest::key(diff, require_equal),
+        Command::ShaderKey {
+            diff,
+            require_equal,
+        } => shader_manifest::key(diff, require_equal),
         Command::PrepareShaders {
             paths,
             console,
@@ -441,7 +462,11 @@ fn main() -> Result<()> {
             use translate::PrepareMode;
             // Include the faulting module in the launcher's current-run diagnostics.
             larp_loader::report_unhandled_crashes();
-            let mode = prepare_mode.unwrap_or(if pipelines { PrepareMode::Full } else { PrepareMode::Fast });
+            let mode = prepare_mode.unwrap_or(if pipelines {
+                PrepareMode::Full
+            } else {
+                PrepareMode::Fast
+            });
             if matches!(console, Console::SeriesS) {
                 larp_gpu::console::set(larp_gpu::console::Console::SeriesS);
             }
@@ -463,7 +488,21 @@ fn main() -> Result<()> {
                 mods::start_ultrawide(exe.parent());
                 mods::load_mods();
             }
-            run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
+            let result = run::run(
+                &exe,
+                unimplemented,
+                strict,
+                execute,
+                console,
+                stream_budget,
+                card_budget,
+                &title_args,
+            );
+            larp_core::startup::complete(result.is_ok());
+            if let Err(error) = &result {
+                larp_core::startup::milestone_error("startup", error);
+            }
+            result
         }
         Command::Config => show_config(),
         Command::Nvprofile => {
@@ -498,7 +537,10 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
         return Ok(paths);
     }
     let game = larp_core::Config::load()?.game_dir;
-    anyhow::ensure!(game.is_some(), "no paths given and LARP_GAME_DIR is not set");
+    anyhow::ensure!(
+        game.is_some(),
+        "no paths given and LARP_GAME_DIR is not set"
+    );
     Ok(game.into_iter().collect())
 }
 
@@ -514,33 +556,76 @@ mod tests {
             vec!["vodka", "translate", "--promoted-only"],
             vec!["vodka", "translate", "--reverse"],
             vec!["vodka", "translate", "--digests", "out"],
-            vec!["vodka", "translate", "--digests", "out", "--profile", "amd", "--list"],
-            vec!["vodka", "translate", "--digests", "out", "--profile", "amd", "--pipelines"],
+            vec![
+                "vodka",
+                "translate",
+                "--digests",
+                "out",
+                "--profile",
+                "amd",
+                "--list",
+            ],
+            vec![
+                "vodka",
+                "translate",
+                "--digests",
+                "out",
+                "--profile",
+                "amd",
+                "--pipelines",
+            ],
             vec!["vodka", "shader-key", "--require-equal"],
         ] {
             assert!(Cli::try_parse_from(args).is_err());
         }
         let args = ["vodka", "translate", "--digests", "out", "--profile", "amd"];
-        assert!(matches!(Cli::try_parse_from(args).unwrap().command, Command::Translate {
-            promoted_only: false, reverse: false, ..
-        }));
+        assert!(matches!(
+            Cli::try_parse_from(args).unwrap().command,
+            Command::Translate {
+                promoted_only: false,
+                reverse: false,
+                ..
+            }
+        ));
         assert!(Cli::try_parse_from(["vodka", "translate", "--check-placement"]).is_err());
         let audit = Cli::try_parse_from(args.into_iter().chain(["--check-placement"])).unwrap();
-        assert!(matches!(audit.command, Command::Translate { check_placement: true, .. }));
-        let child = Cli::try_parse_from(args.into_iter().chain(["--promoted-only", "--reverse"])).unwrap();
-        assert!(matches!(child.command, Command::Translate {
-            promoted_only: true, reverse: true, validate: false, ..
-        }));
+        assert!(matches!(
+            audit.command,
+            Command::Translate {
+                check_placement: true,
+                ..
+            }
+        ));
+        let child =
+            Cli::try_parse_from(args.into_iter().chain(["--promoted-only", "--reverse"])).unwrap();
+        assert!(matches!(
+            child.command,
+            Command::Translate {
+                promoted_only: true,
+                reverse: true,
+                validate: false,
+                ..
+            }
+        ));
     }
 
     #[test]
     fn only_a_run_of_the_title_reserves_low_memory() {
         let starts = |args: &[&str]| {
-            Cli::try_parse_from([&["vodka"], args].concat()).is_ok_and(|cli| cli.command.starts_title())
+            Cli::try_parse_from([&["vodka"], args].concat())
+                .is_ok_and(|cli| cli.command.starts_title())
         };
         // As the launcher starts it, and as the title starts itself again.
         assert!(starts(&["run", "game.exe", "--execute"]));
-        assert!(starts(&["run", "game.exe", "--execute", "--console", "series-s", "--", "-again"]));
+        assert!(starts(&[
+            "run",
+            "game.exe",
+            "--execute",
+            "--console",
+            "series-s",
+            "--",
+            "-again"
+        ]));
         for other in [
             &["run", "game.exe"][..],
             &["run", "game.exe", "--", "--execute"],
@@ -565,29 +650,47 @@ mod tests {
         let body = &source[source.find("fn main() -> Result<()> {").unwrap()..];
         let at = |text: &str| body.find(text).unwrap_or_else(|| panic!("{text}"));
         let reserved = at("xmem::reserve_low4g_cushion");
-        for later in ["logging::init()", "wait_for_profiler()", "start_ultrawide(", "load_mods()", "run::run("] {
+        for later in [
+            "logging::init()",
+            "wait_for_profiler()",
+            "start_ultrawide(",
+            "load_mods()",
+            "run::run(",
+        ] {
             assert!(reserved < at(later), "{later}");
         }
         // The second try, before the device and its drivers.
         let run = include_str!("run.rs");
-        let again = run.find("reserve_low4g_cushion().log(\"before device creation\")").unwrap();
+        let again = run
+            .find("reserve_low4g_cushion().log(\"before device creation\")")
+            .unwrap();
         assert!(again < run.find("require_gameplay_device()").unwrap());
     }
 
     #[test]
     fn legacy_translate_dispatch_is_unchanged() {
         let cli = Cli::try_parse_from(["vodka", "translate", "--list", "--pipelines"]).unwrap();
-        assert!(matches!(cli.command, Command::Translate {
-            digests: None, profile: None, list: true, pipelines: true, ..
-        }));
+        assert!(matches!(
+            cli.command,
+            Command::Translate {
+                digests: None,
+                profile: None,
+                list: true,
+                pipelines: true,
+                ..
+            }
+        ));
     }
 
     #[test]
     fn nvprofile_answers_to_nv_profile_too() {
         for name in ["nvprofile", "nv-profile"] {
-            let cli = Cli::try_parse_from(["vodka", name]).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let cli =
+                Cli::try_parse_from(["vodka", name]).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(matches!(cli.command, Command::Nvprofile), "{name}");
-            let help = Cli::try_parse_from(["vodka", name, "--help"]).err().expect("subcommand help");
+            let help = Cli::try_parse_from(["vodka", name, "--help"])
+                .err()
+                .expect("subcommand help");
             assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{name}");
             assert!(help.to_string().contains("VODKA"), "{help}");
         }
@@ -596,10 +699,15 @@ mod tests {
 
     #[test]
     fn nvprofile_alias_is_visible_in_help() {
-        let help = Cli::try_parse_from(["vodka", "--help"]).err().expect("top-level help");
+        let help = Cli::try_parse_from(["vodka", "--help"])
+            .err()
+            .expect("top-level help");
         assert_eq!(help.kind(), ErrorKind::DisplayHelp);
         let text = help.to_string();
-        assert!(text.split_whitespace().any(|word| word == "nvprofile"), "{text}");
+        assert!(
+            text.split_whitespace().any(|word| word == "nvprofile"),
+            "{text}"
+        );
         assert!(text.contains("nv-profile"), "{text}");
     }
 }
