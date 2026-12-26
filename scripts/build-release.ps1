@@ -583,7 +583,7 @@ if ($actualShaderPack -cne $pinnedShaderPack) {
     throw "SHADER_PACK_SHA256 in '$pcsetupPath' ($pinnedShaderPack) disagrees with compiled shader-replace ($actualShaderPack). Update SHADER_PACK_SHA256 before packaging."
 }
 
-$package = 'vodka-win64'
+$package = 'lemon-vi-win64'
 $zipName = "$package.zip"
 $setupName = 'Lemon-VI-Setup.exe'
 $linuxName = 'vodka-linux-x86_64.tar.gz'

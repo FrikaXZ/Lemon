@@ -21,7 +21,7 @@ This repository keeps the upstream VODKA runtime and launcher compatibility whil
 
 For a per-user Windows installation, download `Lemon-VI-Setup.exe` and `SHA256SUMS.txt` from the Lemon-VI release. Compare the installer hash using `Get-FileHash -Algorithm SHA256 .\Lemon-VI-Setup.exe` before running it. Choose a dedicated Lemon-VI folder.
 
-For a portable installation, download `vodka-win64.zip` and `SHA256SUMS.txt` from the same release. Compare the listed hash with the output of `Get-FileHash -Algorithm SHA256 .\vodka-win64.zip`, then extract the ZIP to a writable folder outside your game directory.
+For a portable installation, download `lemon-vi-win64.zip` and `SHA256SUMS.txt` from the same release. Compare the listed hash with the output of `Get-FileHash -Algorithm SHA256 .\lemon-vi-win64.zip`, then extract the ZIP to a writable folder outside your game directory.
 
 To keep launcher settings beside the executable, create an empty file named `vodka-portable.txt` next to `vodka-launcher.exe` before first launch. Existing saves and settings stay where they are.
 

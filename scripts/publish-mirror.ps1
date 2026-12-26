@@ -32,7 +32,7 @@ $ErrorActionPreference = 'Stop'
 $sums = Join-Path $Dist 'SHA256SUMS.txt'
 $lines = @(Get-Content -LiteralPath $sums)
 $assets = @()
-foreach ($name in 'vodka-win64.zip', 'Lemon-VI-Setup.exe', 'vodka-linux-x86_64.tar.gz') {
+foreach ($name in 'lemon-vi-win64.zip', 'Lemon-VI-Setup.exe', 'vodka-linux-x86_64.tar.gz') {
     $escaped = [regex]::Escape($name)
     $entries = @($lines -cmatch "(^|[ \t])\*?$escaped[ \t]*$")
     if ($entries.Count -eq 0 -and $name -ne 'vodka-win64.zip') { continue }

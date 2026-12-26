@@ -81,7 +81,7 @@ if ($AssetName) {
 } else {
     $preferredNames = @(
         'lemon-vi-win64.zip',
-        'vodka-win64.zip'
+        'lemon-vi-win64.zip'
     )
     foreach ($name in $preferredNames) {
         $asset = @($release.assets | Where-Object { $_.name -ieq $name } | Select-Object -First 1)[0]
