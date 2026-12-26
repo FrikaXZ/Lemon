@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.0-rc.2 - Startup, cache and CPU performance improvements
+
+- Added startup milestone, memory, shader-cache and DirectStorage asset-cache diagnostics.
+- Added Smart shader prewarming, opt-in idle pipeline compilation and slow idle compile cutoffs.
+- Improved shader, pipeline and DirectStorage asset-cache persistence and invalidation.
+- Reduced startup CPU synchronization overhead and added 60 FPS loading-screen pacing.
+- Added `.part` staging for interrupted DirectStorage store header updates.
+
 ## 1.0.0-rc1 - Lemon-VI rebrand and Windows release packaging
 
 Lemon-VI is a rebranded Windows build of the VODKA compatibility layer for the Xbox Series title, based on VODKA 0.9.2.

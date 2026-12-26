@@ -1,4 +1,4 @@
-# Lemon-VI 0.9.2
+# Lemon-VI 1.0.0-rc.2
 
 Lemon-VI is a rebranded Windows x64 build of the VODKA compatibility layer. It is based on VODKA 0.9.2 and runs the title from a copy you supply, with the same focus on rendered frame rates, VRAM stability, and a straightforward PC setup.
 
