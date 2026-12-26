@@ -2353,6 +2353,8 @@ pub(crate) fn recovering_preloads() -> bool {
 pub fn wait_until_all_made() {
     let began = Instant::now();
     let waiting = WAITING.load(Ordering::Relaxed);
+    let timing_enabled = std::env::var_os("LARP_WARMUP_TIMING").is_some_and(|v| v == "1");
+    let start_counts = timing_enabled.then(super::host_counts);
     feeder();
     set_worker_phase(&AT_PHASES, true);
     sync_driver_compiler_priority(true);
@@ -2366,6 +2368,30 @@ pub fn wait_until_all_made() {
     }
     super::shed_dxil();
     let held_ms = began.elapsed().as_millis() as u64;
+    if timing_enabled {
+        let end_counts = super::host_counts();
+        let start_counts = start_counts.unwrap_or_default();
+        let cache = super::blobs::cache_summary();
+        tracing::info!(
+            start_made = start_counts[0],
+            start_loaded = start_counts[1],
+            start_making = start_counts[2],
+            start_queued = start_counts[3],
+            end_made = end_counts[0],
+            end_loaded = end_counts[1],
+            end_making = end_counts[2],
+            end_queued = end_counts[3],
+            pipeline_count = end_counts[0].saturating_add(end_counts[1]),
+            made_delta = end_counts[0].saturating_sub(start_counts[0]),
+            loaded_delta = end_counts[1].saturating_sub(start_counts[1]),
+            shader_hits = cache.shader_hits,
+            shader_misses = cache.shader_misses,
+            loaded_with_blob = cache.loaded_with_blob,
+            made_without = cache.made_without,
+            ms = held_ms,
+            "warmup timing: render-phase pipeline wait"
+        );
+    }
     super::blobs::report_cache_reuse("render phases");
     tracing::info!(
         queued_at_its_start = waiting,
