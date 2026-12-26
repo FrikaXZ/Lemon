@@ -21,7 +21,12 @@ mod working_set;
 pub enum PrepareMode {
     /// Translate shaders without the additional D3D12 pipeline checks.
     Fast,
-    /// Also warm compute and shaders from previously drawn graphics pipelines.
+    /// Smart prewarming: translate shaders and warm compute plus previously
+    /// drawn/critical graphics pipelines. Remaining shaders compile on demand.
+    #[value(alias = "balanced")]
+    Smart,
+    /// Deprecated compatibility name for Smart.
+    #[value(hide = true)]
     Balanced,
     /// Warm a host pipeline for every successfully translated shader.
     Full,
@@ -31,7 +36,7 @@ impl PrepareMode {
     fn wants_pipeline(self, stage: HwStage, drawn: bool) -> bool {
         match self {
             Self::Fast => false,
-            Self::Balanced => matches!(stage, HwStage::Cs) || drawn,
+            Self::Smart | Self::Balanced => matches!(stage, HwStage::Cs) || drawn,
             Self::Full => true,
         }
     }
@@ -788,7 +793,7 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
     #[cfg(feature = "diagnostics")]
     let rejection_samples = std::sync::atomic::AtomicUsize::new(0);
     let start = Instant::now();
-    let drawn = if mode == PrepareMode::Balanced {
+    let drawn = if matches!(mode, PrepareMode::Smart | PrepareMode::Balanced) {
         larp_gpu::pipeline::drawn_shaders_to_prepare()
     } else {
         HashSet::new()
@@ -1614,6 +1619,9 @@ mod tests {
     fn modes_select_only_the_requested_host_work() {
         use PrepareMode::*;
         assert!(!Fast.wants_pipeline(HwStage::Cs, true));
+        assert!(Smart.wants_pipeline(HwStage::Cs, false));
+        assert!(Smart.wants_pipeline(HwStage::Vs, true));
+        assert!(!Smart.wants_pipeline(HwStage::Vs, false));
         assert!(Balanced.wants_pipeline(HwStage::Cs, false));
         assert!(Balanced.wants_pipeline(HwStage::Vs, true));
         assert!(!Balanced.wants_pipeline(HwStage::Vs, false));

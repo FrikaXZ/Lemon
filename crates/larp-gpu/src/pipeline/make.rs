@@ -598,6 +598,13 @@ impl Pending {
         let warming = !is_compute && !keep_preload && self.asked.load(Ordering::Relaxed) == u64::MAX;
         #[cfg(feature = "diagnostics")]
         self.evidence.record_make(is_compute, keep_preload, warming, self.first_request_frame().is_some());
+        if warming
+            && (!idle_pipeline_compile_enabled()
+                || IDLE_PIPELINE_COMPILE_STOPPED.load(Ordering::Acquire))
+        {
+            notify_done();
+            return;
+        }
         let expected = if warming { super::manifest::expected(&self.key) } else { None };
         let decision = super::manifest::warm_decision(
             super::manifest::mode(),
@@ -610,7 +617,8 @@ impl Pending {
             skip,
             || {
                 forget_described();
-                let (made, passed) = super::blobs::unless_on_disk(warming, host);
+                let (made, passed) =
+                    super::blobs::unless_on_disk(warming, || timed_idle_compile(warming, host));
                 let name = super::blobs::take_last_name();
                 let checked = match (decision, expected.as_deref()) {
                     (super::manifest::Warm::Verify, Some(expected)) => {
@@ -629,7 +637,7 @@ impl Pending {
             || self.release_if_unasked(),
             || {
                 forget_described();
-                let made = host();
+                let made = timed_idle_compile(warming, host);
                 if made.is_some() {
                     let name = super::blobs::take_last_name();
                     super::manifest::note(&self.key, name, super::samplers::take_run_own());
@@ -959,6 +967,35 @@ static KEPT_FOR_DRAWS: AtomicU64 = AtomicU64::new(0);
 static KEPT_PRELOADED: AtomicU64 = AtomicU64::new(0);
 static KEPT_COMPUTE: AtomicU64 = AtomicU64::new(0);
 static RELEASED: AtomicU64 = AtomicU64::new(0);
+static IDLE_PIPELINE_COMPILE_STOPPED: AtomicBool = AtomicBool::new(false);
+const IDLE_PIPELINE_COMPILE_LIMIT: Duration = Duration::from_millis(100);
+
+/// Background warm-only pipeline compilation is opt-in. Critical pipelines,
+/// including previously drawn, compute and preload tiers, remain compileable.
+fn idle_pipeline_compile_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_IDLE_PIPELINE_COMPILE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    })
+}
+
+fn timed_idle_compile(warming: bool, build: impl FnOnce() -> Option<HostPipeline>) -> Option<HostPipeline> {
+    if !warming {
+        return build();
+    }
+    let started = Instant::now();
+    let made = build();
+    if started.elapsed() >= IDLE_PIPELINE_COMPILE_LIMIT {
+        IDLE_PIPELINE_COMPILE_STOPPED.store(true, Ordering::Release);
+        tracing::info!(
+            elapsed_ms = started.elapsed().as_millis(),
+            limit_ms = IDLE_PIPELINE_COMPILE_LIMIT.as_millis(),
+            "idle pipeline compile: stopped after a slow driver call"
+        );
+    }
+    made
+}
 
 /// Signalled whenever a worker has made a pipeline.
 static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());

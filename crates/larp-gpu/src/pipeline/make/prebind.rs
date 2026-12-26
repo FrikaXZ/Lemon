@@ -14,6 +14,7 @@ use windows::core::Interface;
 use super::{HostPipeline, Pending, startup_active};
 
 const SLOW: Duration = Duration::from_millis(1);
+const IDLE_LIMIT: Duration = Duration::from_millis(100);
 
 pub(super) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -160,6 +161,14 @@ pub(super) fn record(pending: &Pending, p: &mut HostPipeline) {
         let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
         pool.totals.add(elapsed, success, worker_time);
         pool.active -= 1;
+        if elapsed.is_some_and(|time| time >= IDLE_LIMIT) {
+            pool.ended = true;
+            tracing::info!(
+                elapsed_ms = elapsed.unwrap_or_default().as_millis(),
+                limit_ms = IDLE_LIMIT.as_millis(),
+                "idle pipeline prebind: stopped after a slow SetPipelineState call"
+            );
+        }
         if !pool.ended && let Some(scratch) = scratch {
             pool.idle.push(scratch);
         }

@@ -465,7 +465,7 @@ fn main() -> Result<()> {
             let mode = prepare_mode.unwrap_or(if pipelines {
                 PrepareMode::Full
             } else {
-                PrepareMode::Fast
+                PrepareMode::Smart
             });
             if matches!(console, Console::SeriesS) {
                 larp_gpu::console::set(larp_gpu::console::Console::SeriesS);
