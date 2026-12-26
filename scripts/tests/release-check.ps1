@@ -141,7 +141,6 @@ class Release(Offline):
             self.assertIn(b"-Dist, -Evidence and -JsonOut together", result.stderr)
 
     def test_installer(self):
-        nsis = shutil.which("makensis.exe") or Path(os.environ["ProgramFiles(x86)"]) / "NSIS/makensis.exe"
         if not Path(nsis).is_file() or not shutil.which("7z"):
             self.skipTest("requires NSIS and 7-Zip")
         dist = self.root / "dist"
@@ -151,7 +150,7 @@ class Release(Offline):
         icon = REPO / "launcher/src-tauri/icons/icon.ico"
         native([nsis, "/V2", "/DVERSION=0.7.8", f"/DPAYLOAD={dist / 'vodka-win64'}",
                 f"/DICON={icon}", f"/DOUTFILE={dist / SETUP}", f"/DUNINSTALL_FILES={inc}",
-                SCRIPTS / "vodka-setup.nsi"], cwd=dist)
+                SCRIPTS.parent / "installer" / "lemon-vi-setup.nsi"], cwd=dist)
         pack(dist)
         installer(dist, inspect_package(archive, f.REV, "0.7.8", True))
         (dist / "vodka-win64/LICENSE").write_text("rebuilt")

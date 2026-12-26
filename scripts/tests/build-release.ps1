@@ -73,6 +73,8 @@ version = "1.2.3"
     foreach ($file in $linux) { Set-FixtureFile $file 'fixture' }
     Set-FixtureFile 'linux/build.sh' 'source only'
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\linux\package.py') -Destination (Join-Path $fixture 'linux\package.py')
+    [void][IO.Directory]::CreateDirectory((Join-Path $fixture 'installer'))
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\installer\lemon-vi-setup.nsi') -Destination (Join-Path $fixture 'installer\lemon-vi-setup.nsi')
     $rust = 'crates/larp-gpu/src/retired_shaders.rs'
     $list = 'const RETIRED: &[&str] = &['
     Set-FixtureFile $rust ($list + " // ignored`n" + '"aaaaaaaaaaaaaaaa.pixel",];')
@@ -148,10 +150,10 @@ version = "1.2.3"
         ForEach-Object { $_.FullName.Substring($fixture.Length).Replace('\', '/') }
     Set-FixtureFile '.git/info/exclude' (($baseline + '/dist/') -join "`n")
     foreach ($i in 1..7) { Set-FixtureFile "launcher/src-tauri/icons/icon-$i.png" 'draft' }
-    Set-FixtureFile 'dist/VODKA-Setup.exe' 'old installer'
+    Set-FixtureFile 'dist/Lemon-VI-Setup.exe' 'old installer'
     Set-FixtureFile 'dist/vodka-win64.zip' 'old zip'
     Set-FixtureFile 'dist/vodka-win64/README.md' 'old folder'
-    $setup = Join-Path $fixture 'dist\VODKA-Setup.exe'
+    $setup = Join-Path $fixture 'dist\Lemon-VI-Setup.exe'
     $zip = Join-Path $fixture 'dist\vodka-win64.zip'
     # A missing installer tool must be diagnosed before checking an absent
     # binary, even in a checkout whose name contains wildcard characters.
@@ -359,7 +361,7 @@ public class ManifestFixture {
         # A successful check with redirected stderr must reach the next gate.
         Set-FixtureFile 'dist/valid-key' 'ok'
         $handle = [IO.File]::Open($setup, 'Open', 'Read', 'None')
-        try { Assert-PackageFailure 'VODKA-Setup\.exe' @{} 2>&1 | Out-Null } finally { $handle.Dispose() }
+        try { Assert-PackageFailure 'Lemon-VI-Setup\.exe' @{} 2>&1 | Out-Null } finally { $handle.Dispose() }
     } finally {
         Remove-Item -LiteralPath "Env:$sentinel" -ErrorAction SilentlyContinue
         Set-FixtureFile $runtime $id
