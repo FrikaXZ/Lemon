@@ -1,9 +1,9 @@
 export const EXTERNAL_LINKS = Object.freeze({
   website: '',
-  fluxer: '',
+  fluxer: 'https://fluxer.gg/dyxgaThp',
   kofi: '',
   radicle: '',
-  discord: '',
+  discord: 'https://github.com/FrikaXZ/Lemon',
   github: '',
   reportIssue: '',
   larpcityReleases: 'https://github.com/larpcity/larp/releases',
