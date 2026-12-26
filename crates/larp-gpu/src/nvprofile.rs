@@ -365,11 +365,106 @@ fn gpu_tests_leave_the_driver_profile_alone() {
     assert!(matches!(ensure(), Outcome::NotHere(why) if why == "driver profile changes disabled in GPU tests"));
 }
 
+const NVIDIA_SHADER_CACHE_SIZE_MB: u32 = 3072;
+const NVIDIA_SHADER_CACHE_KEY: &str = r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers";
+const NVIDIA_SHADER_CACHE_VALUE: &str = "ShaderCacheSizeInMb";
+
+fn utf16(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Requests a larger Windows D3D shader-cache heap for NVIDIA GPUs.
+/// A non-administrator or unsupported driver reports the limitation instead
+/// of failing startup.
+pub fn ensure_shader_cache_size() {
+    if cfg!(test) || crate::host::on_wine() || !larp_shader::emit::host_nvidia() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Registry::{
+            HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_DWORD,
+            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+        };
+
+        let key = utf16(NVIDIA_SHADER_CACHE_KEY);
+        let value = utf16(NVIDIA_SHADER_CACHE_VALUE);
+        let mut handle: HKEY = std::ptr::null_mut();
+        // SAFETY: terminated strings and an output handle.
+        let status = unsafe {
+            RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                0,
+                KEY_READ | KEY_SET_VALUE,
+                &mut handle,
+            )
+        };
+        if status != 0 {
+            tracing::warn!(
+                status,
+                target_mb = NVIDIA_SHADER_CACHE_SIZE_MB,
+                "NVIDIA shader cache: could not open the driver cache size setting"
+            );
+            return;
+        }
+        let mut kind = 0u32;
+        let mut current = 0u32;
+        let mut bytes = size_of::<u32>() as u32;
+        let status = unsafe {
+            RegQueryValueExW(
+                handle,
+                value.as_ptr(),
+                std::ptr::null_mut(),
+                &mut kind,
+                (&raw mut current).cast(),
+                &mut bytes,
+            )
+        };
+        if status == 0 && kind == REG_DWORD && current >= NVIDIA_SHADER_CACHE_SIZE_MB {
+            tracing::info!(
+                size_mb = current,
+                target_mb = NVIDIA_SHADER_CACHE_SIZE_MB,
+                "NVIDIA shader cache: size limit already sufficient"
+            );
+            unsafe { let _ = RegCloseKey(handle); }
+            return;
+        }
+        let data = NVIDIA_SHADER_CACHE_SIZE_MB.to_le_bytes();
+        // SAFETY: handle is live and data remains valid for the call.
+        let status = unsafe {
+            RegSetValueExW(
+                handle,
+                value.as_ptr(),
+                0,
+                REG_DWORD,
+                data.as_ptr(),
+                data.len() as u32,
+            )
+        };
+        unsafe { let _ = RegCloseKey(handle); }
+        if status == 0 {
+            tracing::info!(
+                before_mb = current,
+                size_mb = NVIDIA_SHADER_CACHE_SIZE_MB,
+                "NVIDIA shader cache: size limit increased; reboot or driver restart may be required"
+            );
+        } else {
+            tracing::warn!(
+                status,
+                size_mb = NVIDIA_SHADER_CACHE_SIZE_MB,
+                "NVIDIA shader cache: size limit could not be increased; administrator rights may be required"
+            );
+        }
+    }
+}
+
 /// Before the host device is made: the setting is in this program's driver
 /// profile from here on (the module's comment). What was found or done is
 /// said in one line; a failure leaves the steps to the user.
 pub(crate) fn apply() {
     let setting = format_args!("{SETTING:#010x}");
+    ensure_shader_cache_size();
     match ensure() {
         Outcome::NotHere(why) => tracing::debug!(why, "NVIDIA driver profile: nothing set, no NVAPI driver settings here"),
         Outcome::Set(now) => {

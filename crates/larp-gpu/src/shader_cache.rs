@@ -24,6 +24,7 @@ struct ShaderCache {
     canaries: Canaries,
     hits: AtomicU64,
     misses: AtomicU64,
+    invalidations: AtomicU64,
     store_failures: AtomicU64,
     warn_open: Once,
     warn_write: Once,
@@ -36,6 +37,7 @@ impl ShaderCache {
             canaries: Canaries::new(),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
+            invalidations: AtomicU64::new(0),
             store_failures: AtomicU64::new(0),
             warn_open: Once::new(),
             warn_write: Once::new(),
@@ -73,6 +75,35 @@ pub(crate) fn counts() -> (u64, u64) {
         CACHE.hits.load(Ordering::Relaxed),
         CACHE.misses.load(Ordering::Relaxed),
     )
+}
+
+/// Reports the startup shader-cache outcome once enough host/settings state
+/// is available. It is also mirrored to Lemon-VI's dedicated startup log.
+pub fn report_startup_status() {
+    let (hits, misses) = counts();
+    let invalidations = CACHE.invalidations.load(Ordering::Relaxed);
+    let status = if invalidations != 0 {
+        "invalidated"
+    } else if hits != 0 {
+        "hit"
+    } else if misses != 0 {
+        "miss"
+    } else {
+        "cold"
+    };
+    tracing::info!(
+        status,
+        hits,
+        misses,
+        invalidations,
+        "shader cache: startup outcome"
+    );
+    larp_core::startup::milestone(
+        "shader_cache",
+        &format!(
+            "status={status} hits={hits} misses={misses} invalidations={invalidations}"
+        ),
+    );
 }
 
 /// Failed shader publications since startup, plus one if a requested cache
@@ -276,6 +307,8 @@ struct BuildState {
     ready: bool,
 }
 
+const LEMON_SHADER_CACHE_FORMAT: u32 = 1;
+
 fn source_stamp(settings: &[u8; 32], warp: bool) -> [u8; 32] {
     static NORMALIZED: OnceLock<[u8; 32]> = OnceLock::new();
     let normalized = NORMALIZED.get_or_init(|| {
@@ -290,6 +323,8 @@ fn source_stamp(settings: &[u8; 32], warp: bool) -> [u8; 32] {
     });
     let mut hash = blake3::Hasher::new();
     hash.update(b"vodka source\0");
+    hash.update(b"lemon-shader-cache-format\0");
+    hash.update(&LEMON_SHADER_CACHE_FORMAT.to_le_bytes());
     hash.update(normalized);
     hash.update(&key::unhex::<32>(key::SOURCES_DIGEST).unwrap());
     hash.update(settings);
@@ -520,7 +555,7 @@ fn output_key(
         container,
     ]
     .concat();
-    CacheKey::for_version(id, 3, &input)
+    CacheKey::for_version(id, 4, &input)
 }
 
 fn translation_key(state: &BuildState, container: &[u8], variant: Variant, strips: Strips) -> Lookup {
@@ -759,8 +794,8 @@ fn cache_key(
         container,
     ]
     .concat();
-    // Version 2 distinguishes translations made for 32-lane hosts.
-    CacheKey::for_version(id, 2, &input)
+    // Version 3 distinguishes Lemon-VI's cache format and 32-lane hosts.
+    CacheKey::for_version(id, 3, &input)
 }
 
 struct Opened {
@@ -841,10 +876,17 @@ impl Trust {
 fn read_shader(path: &Path, lookup: &Lookup) -> Option<HostShader> {
     let _zone = larp_tracy::zone!("shader cache: read");
     let bytes = std::fs::read(path).ok()?;
-    let shader = decode(&lookup.key, &bytes)?;
+    let shader = match decode(&lookup.key, &bytes) {
+        Some(shader) => shader,
+        None => {
+            CACHE.invalidations.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+    };
     if let KeyBasis::Output { digest, .. } = lookup.basis
         && digest_body_bytes(&bytes[..bytes.len() - blake3::OUT_LEN]) != digest
     {
+        CACHE.invalidations.fetch_add(1, Ordering::Relaxed);
         return None;
     }
     lookup.allowed().then_some(shader)

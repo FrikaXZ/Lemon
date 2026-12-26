@@ -534,6 +534,7 @@ pub fn run(
         total_ms = warmup_started.elapsed().as_millis(),
         "startup timing: hook installation complete, starting title"
     );
+    larp_gpu::shader_cache::report_startup_status();
     larp_core::startup::milestone(
         "hook_installation",
         &format!(
