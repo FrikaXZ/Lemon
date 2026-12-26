@@ -62,7 +62,7 @@ pub(crate) fn check() -> bool {
 
 const MAGIC: &[u8; 16] = b"larp dstorage\0\0\0";
 /// The layout of the two files.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 /// Magic and identity.
 const HEADER: u64 = 48;
 const KEY: usize = 48;
@@ -169,6 +169,7 @@ struct Store {
     state: AtomicU8,
     /// By the exact 48-byte request key: where the entry's data record is.
     index: [RwLock<IndexMap>; INDEX_SHARDS],
+    receipts: [RwLock<HashMap<Key, [u8; 32]>>; INDEX_SHARDS],
     entries: AtomicU64,
     #[cfg(test)]
     checksummed_bytes: AtomicU64,
@@ -200,6 +201,7 @@ impl Store {
             effective_zlib_cap: AtomicU64::new(DEFAULT_ZLIB_CAP_MB << 20),
             state: AtomicU8::new(LOADING),
             index: std::array::from_fn(|_| RwLock::new(IndexMap::default())),
+            receipts: std::array::from_fn(|_| RwLock::new(HashMap::new())),
             entries: AtomicU64::new(0),
             #[cfg(test)]
             checksummed_bytes: AtomicU64::new(0),
@@ -253,6 +255,14 @@ impl Store {
 
     fn shard(&self, key: &Key) -> &RwLock<IndexMap> {
         &self.index[key.shard()]
+    }
+
+    fn receipt(&self, key: &Key) -> Option<[u8; 32]> {
+        self.receipts[key.shard()]
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .copied()
     }
 
     fn lookup(&self, key: &Key) -> Option<Loc> {
@@ -618,10 +628,35 @@ fn open_pair(data_path: &Path, index_path: &Path, header: &[u8]) -> std::io::Res
         read_all_at(file, &mut found, 0).is_ok() && found == header
     };
     if !(ours(&data) && ours(&index)) {
-        index.set_len(0)?;
-        data.set_len(0)?;
-        write_all_at(&data, header, 0)?;
-        write_all_at(&index, header, 0)?;
+        let data_part = data_path.with_extension("bin.part");
+        let index_part = index_path.with_extension("bin.part");
+        let _ = std::fs::remove_file(&data_part);
+        let _ = std::fs::remove_file(&index_part);
+        let staged_data = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&data_part)?;
+        let staged_index = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&index_part)?;
+        staged_data.set_len(HEADER)?;
+        staged_index.set_len(HEADER)?;
+        write_all_at(&staged_data, header, 0)?;
+        write_all_at(&staged_index, header, 0)?;
+        drop(staged_data);
+        drop(staged_index);
+        drop(index);
+        drop(data);
+        let _ = std::fs::remove_file(data_path);
+        let _ = std::fs::remove_file(index_path);
+        std::fs::rename(&data_part, data_path)?;
+        std::fs::rename(&index_part, index_path)?;
+        return open_pair(data_path, index_path, header);
     }
     Ok(Pair {
         data,
@@ -952,7 +987,16 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
         zlib_store = store.zlib_store.label(),
         zlib_mb = files.used >> 20,
         zlib_cap_mb = files.cap >> 20,
-        "dstorage store: read"
+        "dstorage store: sealed header adopted; startup index verification complete"
+    );
+    larp_core::startup::milestone(
+        "asset_store",
+        &format!(
+            "status=adopted entries={} mb={} format={}",
+            store.entries.load(Relaxed),
+            (files.base.charged() + files.used) >> 20,
+            FORMAT
+        ),
     );
     Ok(files)
 }
@@ -1434,7 +1478,7 @@ fn append_group(
         index_buf.extend_from_slice(&record);
         next_data_end += loc.record_len();
         stored_bytes += u64::from(loc.len);
-        committed.push((entry.key, loc));
+        committed.push((entry.key, loc, *blake3::hash(bytes).as_bytes()));
     }
 
     flush_data(write_buf, next_data_end)?;
@@ -1447,20 +1491,26 @@ fn append_group(
     let stored_count = committed.len() as u64;
     if let Some((reader, keys)) = segment {
         reader.touch(store);
-        for (key, _) in &committed {
+        for (key, _, _) in &committed {
             keys[key.shard()].push(*key);
         }
     }
     // Only reorder the in-memory publication, after both writes succeed.
     // Never hold two shard locks, including during a resize.
-    committed.sort_unstable_by_key(|(key, _)| key.shard());
+    committed.sort_unstable_by_key(|(key, _, _)| key.shard());
     for group in committed.chunk_by(|a, b| a.0.shard() == b.0.shard()) {
         let mut index = store
             .shard(&group[0].0)
             .write()
             .unwrap_or_else(|e| e.into_inner());
         let before = index.len();
-        index.extend(group.iter().cloned());
+        let mut receipts = store.receipts[group[0].0.shard()]
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        for (key, loc, digest) in group {
+            index.insert(*key, loc.clone());
+            receipts.insert(*key, *digest);
+        }
         store
             .entries
             .fetch_add((index.len() - before) as u64, Relaxed);
@@ -1807,7 +1857,10 @@ impl Wanted<'_> {
             && slice[4..8] == loc.path_len.to_le_bytes()
             && slice[8..RECORD_HEAD] == self.key.0
             && slice[RECORD_HEAD..start] == *self.file.path.as_bytes()
-            && zlib_rs::crc32::crc32(0, &slice[start..]) == loc.crc;
+            && zlib_rs::crc32::crc32(0, &slice[start..]) == loc.crc
+            && store
+                .receipt(&self.key)
+                .is_none_or(|digest| blake3::hash(&slice[start..]).as_bytes() == &digest);
         if ok {
             if let Some(segment) = &loc.segment {
                 segment.touch(store);
@@ -2017,7 +2070,7 @@ mod tests {
         };
         let plain = Key::of(&file, &req).0;
         assert_eq!(plain, Key::of(&file, &Request { intermediate_size: 0, ..req }).0);
-        assert_eq!(FORMAT, 1);
+        assert_eq!(FORMAT, 2);
         // Fixed format-1 bytes, including each four-bit format number.
         let mut golden = [
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
@@ -3274,7 +3327,7 @@ mod tests {
 
     #[test]
     fn reads_legacy_format_one_with_unchanged_decoder_identity() {
-        assert_eq!(FORMAT, 1);
+        assert_eq!(FORMAT, 2);
         let mut hash = blake3::Hasher::new();
         hash.update(&1u32.to_le_bytes());
         for part in larp_formats::bcpack::IDENTITY {
