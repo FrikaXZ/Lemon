@@ -99,6 +99,7 @@ const LIGHTER_MILLI: u32 = 250;
 // with the lower tenth of earlier arrival times.
 const QUICK_FRAMES: usize = 12;
 const READY_IN: usize = 10;
+const LOADING_INTERVAL_US: u32 = 16_667;
 
 const MOST_US: u32 = 50_000;
 const HITCH_US: u64 = 250_000;
@@ -476,6 +477,11 @@ impl Pacer {
         self.report(now, title_us);
         self.target = None;
         let anchor = self.anchor?;
+        // Loading-screen pacing: cap startup/world warm-up releases at 60 FPS
+        // and use the existing target sleep instead of polling or busy-waiting.
+        if crate::pipeline::startup_active() {
+            self.interval_us = self.interval_us.max(LOADING_INTERVAL_US);
+        }
         let since = now.saturating_duration_since(anchor).as_micros() as u64;
         if since > HITCH_US {
             // A loading gap ends the scene even while learning. Forget both

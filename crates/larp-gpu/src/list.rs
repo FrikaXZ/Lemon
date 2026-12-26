@@ -1173,7 +1173,9 @@ extern "system" fn close(this: This) -> HRESULT {
         // SAFETY: the title passes one of our lists; closed on its recording thread.
         let list = unsafe { recording(this) };
         if let Some(host) = list.host.as_ref() {
-            list.state.settle_before_close(host);
+            if list.worked {
+                list.state.settle_before_close(host);
+            }
             host.close_title();
             list.closed = true;
         }
